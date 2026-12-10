@@ -142,6 +142,9 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	/// restored on release and never persisted (no onSpeedChange emit).
 	@Published var isHoldSpeedActive = false
 	@Published var isPipActive = false
+	/// The video is on an external display and the device shows only the
+	/// controls. Set by the view controller, which moves the video.
+	@Published private(set) var isVideoOnExternalDisplay = false
 	@Published var errorMessage: String?
 	@Published var isZoomedToFill = false
 	@Published var subtitleScale: Double = 1.0
@@ -702,6 +705,9 @@ final class PlayerViewModel: NSObject, ObservableObject {
 			return
 		}
 		if controlsVisible {
+			// The device is the remote while the display shows the video.
+			guard ExternalDisplayPolicy.allowsHidingControls(
+				videoOnExternalDisplay: isVideoOnExternalDisplay) else { return }
 			controlsVisible = false
 			autoHideTask?.cancel()
 		} else {
@@ -735,6 +741,7 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	private var canAutoHide: Bool {
 		isPlaying && !isScrubbing && !isBuffering && !showEpisodeList
 			&& !showSyncPlayQueue && !showSubtitleScaleControl && !showTechnicalInfo && errorMessage == nil
+			&& ExternalDisplayPolicy.allowsHidingControls(videoOnExternalDisplay: isVideoOnExternalDisplay)
 	}
 
 	func menuInteractionStarted() {
@@ -1128,7 +1135,11 @@ final class PlayerViewModel: NSObject, ObservableObject {
 		var effectiveScale = subtitleScale * subtitleScaleMultiplier
 		if let videoWidth, let videoHeight, videoWidth > 0, videoHeight > 0 {
 			let surface = playerSurfaceSize
-			let pixelScale = SceneGeometry.displayScale()
+			// The scale of the screen the video is on, which the view
+			// controller writes to the layer: an external display's differs
+			// from the device's.
+			let layerScale = rendering.displayLayer.contentsScale
+			let pixelScale = layerScale > 0 ? layerScale : SceneGeometry.displayScale()
 			let width = Double(surface.width * pixelScale)
 			let height = Double(surface.height * pixelScale)
 			let widthScale = width / Double(videoWidth)
@@ -1456,6 +1467,34 @@ final class PlayerViewModel: NSObject, ObservableObject {
 			"itemId": episode.itemId,
 			"positionSec": displayPosition,
 		])
+	}
+
+	// MARK: External display
+
+	/// The PiP button goes while the video is on an external display: picture in
+	/// picture would pull it off the display.
+	var showsPictureInPictureButton: Bool {
+		capabilities.pictureInPicture && !isVideoOnExternalDisplay
+	}
+
+	func setVideoOnExternalDisplay(_ external: Bool) {
+		guard external != isVideoOnExternalDisplay else { return }
+		isVideoOnExternalDisplay = external
+		if external {
+			autoHideTask?.cancel()
+			controlsVisible = true
+		} else if controlsVisible, !isTearingDown {
+			scheduleAutoHide()
+		}
+	}
+
+	/// The display went while the device is locked or the app is in the
+	/// background: nothing would show the video, so playback stops, through
+	/// the same path as the lock screen's pause (SyncPlay included).
+	func pauseForLostExternalDisplay() {
+		guard !isTearingDown, let engine else { return }
+		Logger.shared.log("External display lost in the background: pausing", type: "Info")
+		self.engine(engine, requestsPlaying: false)
 	}
 
 	// MARK: PiP / close

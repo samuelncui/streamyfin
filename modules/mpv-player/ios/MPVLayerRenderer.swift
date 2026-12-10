@@ -299,6 +299,16 @@ final class MPVLayerRenderer {
         }
     }
 
+    /// Gives the layer its full budget of decoder resets again. Called when the
+    /// app comes back to the foreground: iOS fails the layer when decoding is not
+    /// allowed (Apple, AVSampleBufferVideoRenderer.requiresFlushToResumeDecoding),
+    /// so failures from a locked or backgrounded device say nothing about the
+    /// stream, and each lock would otherwise spend the budget meant for a codec
+    /// the hardware cannot decode, leaving the file on software decoding.
+    func resetDecoderRecoveryBudget() {
+        decoderResetCount = 0
+    }
+
     #if os(iOS)
     /// SpringBoard can leave mpv's OSD stale even when video resumes.
     func restoreSubtitlesAfterForeground() {

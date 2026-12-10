@@ -54,6 +54,7 @@ final class LocalEngine: RemoteOnlyEngine, RenderingEngine {
 
 	func syncSubtitleLayerFrame() {}
 	func setPictureInPictureAutoStartEnabled(_ enabled: Bool) {}
+	func setExternalDisplayActive(_ active: Bool) {}
 	func setPictureInPictureHostVisible(_ visible: Bool) {}
 	func startPictureInPicture() {}
 	func stopPictureInPicture() {}

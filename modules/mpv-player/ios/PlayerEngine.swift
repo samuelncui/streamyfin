@@ -57,6 +57,8 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 	private var isPictureInPictureHostVisible = false
 	private var hasRenderedFirstFrame = false
 	private var pictureInPictureAutoStartEnabled = false
+	private var pictureInPictureGate = AutomaticPictureInPictureGate()
+	private var isVideoOnExternalDisplay = false
 	#endif
 
 	override init() {
@@ -98,7 +100,15 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 
 	#if os(iOS)
 	@objc private func handleDidBecomeActive() {
-		guard !isShutDown, !isPictureInPictureActive() else { return }
+		guard !isShutDown else { return }
+		// Back in the foreground with no display, automatic PiP may come back.
+		pictureInPictureGate.update(videoOnExternalDisplay: isVideoOnExternalDisplay, appActive: true)
+		reconcilePictureInPictureState()
+		// A layer that failed in the background failed because decoding was not
+		// allowed there, not because of the stream: the next failure gets the
+		// full budget of decoder resets again.
+		renderer?.resetDecoderRecoveryBudget()
+		guard !isPictureInPictureActive() else { return }
 		renderer?.restoreSubtitlesAfterForeground()
 	}
 	#endif
@@ -477,6 +487,17 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 		#endif
 	}
 
+	func setExternalDisplayActive(_ active: Bool) {
+		#if os(iOS)
+		isVideoOnExternalDisplay = active
+		pictureInPictureGate.update(
+			videoOnExternalDisplay: active,
+			appActive: UIApplication.shared.applicationState == .active
+		)
+		reconcilePictureInPictureState()
+		#endif
+	}
+
 	func setPictureInPictureHostVisible(_ visible: Bool) {
 		#if os(iOS)
 		isPictureInPictureHostVisible = visible
@@ -553,7 +574,8 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 					+ "(position=\(cachedPosition) duration=\(cachedDuration))",
 				type: "Info")
 		}
-		pipController?.setAutoStartEnabled(pictureInPictureAutoStartEnabled)
+		pipController?.setAutoStartEnabled(
+			pictureInPictureGate.allowsAutomaticStart(requested: pictureInPictureAutoStartEnabled))
 	}
 	#endif
 
