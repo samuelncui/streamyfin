@@ -168,6 +168,9 @@ protocol RenderingEngine: AnyObject {
 
 	func syncSubtitleLayerFrame()
 	func setPictureInPictureAutoStartEnabled(_ enabled: Bool)
+	/// Whether picture in picture may start at all, automatically or from the
+	/// button: not while an external display has the video.
+	func setPictureInPictureAllowed(_ allowed: Bool)
 	func setPictureInPictureHostVisible(_ visible: Bool)
 	func startPictureInPicture()
 	func stopPictureInPicture()

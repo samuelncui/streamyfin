@@ -375,16 +375,15 @@ final class NativePlayerViewController: UIViewController {
 		#endif
 	}
 
-	/// Picture in picture exists only for a video on screen on the device: a
-	/// controller left for a video on the display, or in no window, would let
-	/// the system start it on its own as the app leaves the foreground.
+	/// Picture in picture may start only for a video on screen on the device:
+	/// for a video on the display, or hidden, the system would start it on its
+	/// own as the app leaves the foreground. Allowed first, so automatic start
+	/// is never on for a moment with the old answer.
 	private func updatePictureInPictureHost() {
 		#if os(iOS) && !targetEnvironment(macCatalyst)
-		let videoOnDevice = externalDisplayOutput.allowsPictureInPicture
-		#else
-		let videoOnDevice = true
+		rendering?.setPictureInPictureAllowed(externalDisplayOutput.allowsPictureInPicture)
 		#endif
-		rendering?.setPictureInPictureHostVisible(isViewVisible && videoOnDevice)
+		rendering?.setPictureInPictureHostVisible(isViewVisible)
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
@@ -959,14 +958,14 @@ extension NativePlayerViewController: ExternalDisplayClient {
 		guard isViewLoaded, rendering != nil else { return }
 		externalDisplayOutput = output
 		switch output.placement {
-		case .device:
+		case .device, .none:
 			moveVideoContainer(to: view)
 		case .display:
 			moveVideoContainer(to: ExternalDisplayCoordinator.shared.videoHost ?? view)
-		case .none:
-			// Out of every window, so no frame can show on the device.
-			videoContainerView.removeFromSuperview()
 		}
+		// Hidden rather than taken out of the window: the display layer stays
+		// where it always lived, and no frame shows on the device.
+		videoContainerView.isHidden = output.placement == .none
 		layoutVideo()
 		updatePictureInPictureHost()
 		viewModel.setExternalDisplay(output)

@@ -38,8 +38,8 @@ enum ExternalDisplayPolicy {
 	enum Placement: String {
 		case device
 		case display
-		/// In no window: the display's scene is gone but the session is still
-		/// the display's, so the video does not show up on the device.
+		/// Hidden: the display's scene is gone but the session is still the
+		/// display's, so the video does not show up on the device.
 		case none
 	}
 
@@ -80,9 +80,8 @@ enum ExternalDisplayPolicy {
 		/// where the video is.
 		let showsIndicator: Bool
 
-		/// A picture in picture controller exists only for a video in the
-		/// device's window. Without one, the system has nothing to start on its
-		/// own, early or late, and the button has nothing to start either.
+		/// Picture in picture may start only for a video shown on the device:
+		/// automatic start is off and the button is gone otherwise.
 		var allowsPictureInPicture: Bool { placement == .device }
 
 		static let device = Output(placement: .device, pausesPlayback: false, showsIndicator: false)
