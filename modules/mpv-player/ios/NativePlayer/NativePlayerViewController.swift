@@ -42,8 +42,8 @@ final class NativePlayerViewController: UIViewController {
 	/// carry an availability check. Held for the player's lifetime: the
 	/// registration lapses without a strong reference.
 	private var externalDisplayRegistration: AnyObject?
-	/// The video container is in the external display's window.
-	private var isVideoOnExternalDisplay = false
+	/// What ExternalDisplayCoordinator last said: where the video is.
+	private var externalDisplayOutput = ExternalDisplayPolicy.Output.device
 	#endif
 	#if os(tvOS)
 	/// Whether the current pan gesture is driving the scrub (a pan that
@@ -375,10 +375,22 @@ final class NativePlayerViewController: UIViewController {
 		#endif
 	}
 
+	/// Picture in picture exists only for a video on screen on the device: a
+	/// controller left for a video on the display, or in no window, would let
+	/// the system start it on its own as the app leaves the foreground.
+	private func updatePictureInPictureHost() {
+		#if os(iOS) && !targetEnvironment(macCatalyst)
+		let videoOnDevice = externalDisplayOutput.allowsPictureInPicture
+		#else
+		let videoOnDevice = true
+		#endif
+		rendering?.setPictureInPictureHostVisible(isViewVisible && videoOnDevice)
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		isViewVisible = true
-		rendering?.setPictureInPictureHostVisible(true)
+		updatePictureInPictureHost()
 		UIApplication.shared.isIdleTimerDisabled = viewModel.isPlaying
 		#if os(iOS)
 		becomeFirstResponder()
@@ -526,7 +538,7 @@ final class NativePlayerViewController: UIViewController {
 		// display goes back to mirroring.
 		if isBeingDismissed { releaseExternalDisplay() }
 		#endif
-		rendering?.setPictureInPictureHostVisible(false)
+		updatePictureInPictureHost()
 		UIApplication.shared.isIdleTimerDisabled = false
 		#if os(iOS)
 		// Hand the bar back visible — the app-level state persists past this
@@ -897,12 +909,20 @@ extension NativePlayerViewController: ExternalDisplayClient {
 		guard rendering != nil else { return }
 		registerExternalDisplayAccessory()
 		ExternalDisplayCoordinator.shared.attach(self)
-		// Picture in picture owns the video while it is up; it comes back to the
-		// display when the window closes.
+		// Picture in picture owns the video while it is up.
 		viewModel.$isPipActive
 			.removeDuplicates()
 			.receive(on: DispatchQueue.main)
-			.sink { [weak self] _ in self?.externalDisplayDidChange() }
+			.sink { active in ExternalDisplayCoordinator.shared.pictureInPictureDidChange(active) }
+			.store(in: &cancellables)
+		// Playback starting again is the user taking it back to the device when the
+		// display is gone.
+		viewModel.$isPlaying
+			.removeDuplicates()
+			.dropFirst()
+			.filter { $0 }
+			.receive(on: DispatchQueue.main)
+			.sink { _ in ExternalDisplayCoordinator.shared.playbackDidStart() }
 			.store(in: &cancellables)
 	}
 
@@ -933,32 +953,24 @@ extension NativePlayerViewController: ExternalDisplayClient {
 		#endif
 	}
 
-	func externalDisplayDidChange() {
-		guard isViewLoaded, let rendering else { return }
-		let host = ExternalDisplayCoordinator.shared.videoHost
-		let external = ExternalDisplayPolicy.showsVideoExternally(
-			displayAvailable: host != nil,
-			rendersLocally: true,
-			pictureInPictureActive: rendering.isPictureInPictureActive()
-		)
-		moveVideoContainer(to: external ? (host ?? view) : view)
+	var deviceScene: UIWindowScene? { viewIfLoaded?.window?.windowScene }
+
+	func applyExternalDisplay(_ output: ExternalDisplayPolicy.Output, previous: ExternalDisplayPolicy.Output) {
+		guard isViewLoaded, rendering != nil else { return }
+		externalDisplayOutput = output
+		switch output.placement {
+		case .device:
+			moveVideoContainer(to: view)
+		case .display:
+			moveVideoContainer(to: ExternalDisplayCoordinator.shared.videoHost ?? view)
+		case .none:
+			// Out of every window, so no frame can show on the device.
+			videoContainerView.removeFromSuperview()
+		}
 		layoutVideo()
-
-		guard external != isVideoOnExternalDisplay else { return }
-		let wasExternal = isVideoOnExternalDisplay
-		isVideoOnExternalDisplay = external
-		rendering.setExternalDisplayActive(external)
-		viewModel.setVideoOnExternalDisplay(external)
-		Logger.shared.log(
-			external ? "Video moved to the external display" : "Video back on the device", type: "Info")
-
-		// Locked, the device shows nothing either: a lost display pauses.
-		if ExternalDisplayPolicy.pausesOnDisplayLoss(
-			wasOnExternalDisplay: wasExternal,
-			isOnExternalDisplay: external,
-			appInBackground: view.window?.windowScene?.activationState == .background,
-			pictureInPictureActive: rendering.isPictureInPictureActive()
-		) {
+		updatePictureInPictureHost()
+		viewModel.setExternalDisplay(output)
+		if output.pausesPlayback && !previous.pausesPlayback {
 			viewModel.pauseForLostExternalDisplay()
 		}
 	}
@@ -968,13 +980,6 @@ extension NativePlayerViewController: ExternalDisplayClient {
 	/// as the view disappears; the second call finds nothing left to do.
 	func releaseExternalDisplay() {
 		guard rendering != nil else { return }
-		moveVideoContainer(to: view)
-		layoutVideo()
-		if isVideoOnExternalDisplay {
-			isVideoOnExternalDisplay = false
-			rendering?.setExternalDisplayActive(false)
-			viewModel.setVideoOnExternalDisplay(false)
-		}
 		ExternalDisplayCoordinator.shared.detach(self)
 	}
 

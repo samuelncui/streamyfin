@@ -142,9 +142,9 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	/// restored on release and never persisted (no onSpeedChange emit).
 	@Published var isHoldSpeedActive = false
 	@Published var isPipActive = false
-	/// The video is on an external display and the device shows only the
-	/// controls. Set by the view controller, which moves the video.
-	@Published private(set) var isVideoOnExternalDisplay = false
+	/// What the device shows while an external display has the playback, from
+	/// ExternalDisplayPolicy. Set by the view controller, which moves the video.
+	@Published private(set) var externalDisplay = ExternalDisplayPolicy.Output.device
 	@Published var errorMessage: String?
 	@Published var isZoomedToFill = false
 	@Published var subtitleScale: Double = 1.0
@@ -705,9 +705,8 @@ final class PlayerViewModel: NSObject, ObservableObject {
 			return
 		}
 		if controlsVisible {
-			// The device is the remote while the display shows the video.
-			guard ExternalDisplayPolicy.allowsHidingControls(
-				videoOnExternalDisplay: isVideoOnExternalDisplay) else { return }
+			// The device is the remote while the display has the playback.
+			guard !externalDisplay.showsIndicator else { return }
 			controlsVisible = false
 			autoHideTask?.cancel()
 		} else {
@@ -741,7 +740,7 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	private var canAutoHide: Bool {
 		isPlaying && !isScrubbing && !isBuffering && !showEpisodeList
 			&& !showSyncPlayQueue && !showSubtitleScaleControl && !showTechnicalInfo && errorMessage == nil
-			&& ExternalDisplayPolicy.allowsHidingControls(videoOnExternalDisplay: isVideoOnExternalDisplay)
+			&& !externalDisplay.showsIndicator
 	}
 
 	func menuInteractionStarted() {
@@ -1471,29 +1470,30 @@ final class PlayerViewModel: NSObject, ObservableObject {
 
 	// MARK: External display
 
-	/// The PiP button goes while the video is on an external display: picture in
-	/// picture would pull it off the display.
+	/// The PiP button shows only where picture in picture can start: for a video
+	/// on the device.
 	var showsPictureInPictureButton: Bool {
-		capabilities.pictureInPicture && !isVideoOnExternalDisplay
+		capabilities.pictureInPicture && externalDisplay.allowsPictureInPicture
 	}
 
-	func setVideoOnExternalDisplay(_ external: Bool) {
-		guard external != isVideoOnExternalDisplay else { return }
-		isVideoOnExternalDisplay = external
-		if external {
+	func setExternalDisplay(_ output: ExternalDisplayPolicy.Output) {
+		guard output != externalDisplay else { return }
+		let wasShowingIndicator = externalDisplay.showsIndicator
+		externalDisplay = output
+		if output.showsIndicator, !wasShowingIndicator {
 			autoHideTask?.cancel()
 			controlsVisible = true
-		} else if controlsVisible, !isTearingDown {
+		} else if !output.showsIndicator, wasShowingIndicator, controlsVisible, !isTearingDown {
 			scheduleAutoHide()
 		}
 	}
 
-	/// The display went while the device is locked or the app is in the
-	/// background: nothing would show the video, so playback stops, through
+	/// The display's scene went while the user was away from the app (another
+	/// app, the lock screen): nothing shows the video, so playback stops, through
 	/// the same path as the lock screen's pause (SyncPlay included).
 	func pauseForLostExternalDisplay() {
 		guard !isTearingDown, let engine else { return }
-		Logger.shared.log("External display lost in the background: pausing", type: "Info")
+		Logger.shared.log("External display lost while away from the app: pausing", type: "Info")
 		self.engine(engine, requestsPlaying: false)
 	}
 

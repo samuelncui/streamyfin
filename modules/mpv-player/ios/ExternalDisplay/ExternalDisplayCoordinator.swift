@@ -1,21 +1,28 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import UIKit
+import os
 
-/// The presented native player, which moves its video to the display and back.
+/// The presented native player, which shows the video where the coordinator says.
 protocol ExternalDisplayClient: AnyObject {
-	/// The display's video host appeared, went away or changed size.
-	func externalDisplayDidChange()
+	/// The scene the player is in, once its view is in a window.
+	var deviceScene: UIWindowScene? { get }
+	/// Applies the policy's answer: where the video goes, whether picture in picture
+	/// may exist, what the controls show, and a pause when `pausesPlayback` turns on.
+	/// Also called again with the same answer when the display's window lays out.
+	func applyExternalDisplay(_ output: ExternalDisplayPolicy.Output, previous: ExternalDisplayPolicy.Output)
 }
 
-/// Owns the window on an external display, and hands its root view to the player as
-/// the place for the video.
+/// Owns the window on an external display and the state the player shows from:
+/// the inputs and the mode of `ExternalDisplayPolicy`. The player reports what
+/// only it knows (picture in picture, playback starting) and applies the output.
 ///
 /// How the scene reaches the app depends on the SDK the app was built with, so both
 /// paths end here:
 /// - Built with the iOS 27 SDK and running on iOS 27, the scene connects only for the
 ///   scene accessory the player registers, and only while the player is presented
 ///   (`NativePlayerViewController.registerExternalDisplayAccessory`). Outside the
-///   player the system mirrors the device.
+///   player the system mirrors the device. Leaving the app disconnects it too, and
+///   coming back connects it again.
 /// - On iOS 26 and earlier the scene comes from the Info.plist role that
 ///   `plugins/withExternalDisplayScene.ts` writes, and stays connected as long as the
 ///   display is plugged in. A scene with no window leaves the display mirrored, so the
@@ -29,7 +36,31 @@ final class ExternalDisplayCoordinator {
 	private var window: UIWindow?
 	private weak var client: ExternalDisplayClient?
 
-	private init() {}
+	private var mode = ExternalDisplayPolicy.Mode.device
+	private var inputs = ExternalDisplayPolicy.Inputs()
+	private(set) var output = ExternalDisplayPolicy.Output.device
+
+	/// Every line carries a sequence number and the uptime, and goes to the
+	/// system log too: the app's own log is written late in the background and
+	/// keeps whole seconds only, and the order of these events is the evidence.
+	private var sequence = 0
+	private static let systemLog = os.Logger(
+		subsystem: Bundle.main.bundleIdentifier ?? "streamyfin", category: "ExternalDisplay")
+
+	private init() {
+		let center = NotificationCenter.default
+		let deviceSceneEvents: [(Notification.Name, String)] = [
+			(UIScene.willDeactivateNotification, "device will deactivate"),
+			(UIScene.didActivateNotification, "device did activate"),
+			(UIScene.didEnterBackgroundNotification, "device did enter background"),
+			(UIScene.willEnterForegroundNotification, "device will enter foreground"),
+		]
+		for (name, description) in deviceSceneEvents {
+			center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+				self?.deviceSceneChanged(notification, name: name, description: description)
+			}
+		}
+	}
 
 	/// Where the video goes: the root view of the display's window. Nil when there is no
 	/// display, or no player to show on it.
@@ -49,36 +80,78 @@ final class ExternalDisplayCoordinator {
 
 	// MARK: - The player
 
+	/// A new player starts from the device: the display takes the session once its
+	/// scene is there.
 	func attach(_ client: ExternalDisplayClient) {
 		self.client = client
 		if scene == nil {
 			scene = UIApplication.shared.connectedScenes
 				.first { Self.isExternalDisplay($0) } as? UIWindowScene
 		}
+		mode = .device
+		inputs = ExternalDisplayPolicy.Inputs(
+			displayConnected: false,
+			deviceActive: UIApplication.shared.applicationState == .active,
+			pictureInPictureActive: false
+		)
+		output = .device
 		updateWindow()
+		update(.changed, "player attached")
 	}
 
 	/// The player takes its video back before it lets go, so no frame is left on the
 	/// display.
 	func detach(_ client: ExternalDisplayClient) {
 		guard self.client === client else { return }
+		let previous = output
+		mode = .device
+		output = .device
+		log("player detached")
+		client.applyExternalDisplay(output, previous: previous)
 		self.client = nil
 		updateWindow()
 	}
 
-	// MARK: - The scene
+	func pictureInPictureDidChange(_ active: Bool) {
+		guard client != nil, inputs.pictureInPictureActive != active else { return }
+		inputs.pictureInPictureActive = active
+		update(.changed, "picture in picture \(active ? "started" : "stopped")")
+	}
+
+	func playbackDidStart() {
+		guard client != nil else { return }
+		update(.playStarted, "playback started")
+	}
+
+	// MARK: - The scenes
 
 	fileprivate func connect(_ scene: UIWindowScene) {
 		self.scene = scene
-		Logger.shared.log("External display connected (\(Self.describe(scene)))", type: "Info")
 		updateWindow()
+		update(.changed, "display connected (\(Self.describe(scene)))")
 	}
 
 	fileprivate func disconnect(_ scene: UIScene) {
 		guard scene === self.scene else { return }
 		self.scene = nil
-		Logger.shared.log("External display disconnected", type: "Info")
 		updateWindow()
+		update(.displayDisconnected, "display disconnected")
+	}
+
+	private func deviceSceneChanged(_ notification: Notification, name: Notification.Name, description: String) {
+		guard client != nil,
+			let scene = notification.object as? UIWindowScene,
+			!Self.isExternalDisplay(scene),
+			client?.deviceScene.map({ $0 === scene }) ?? true
+		else { return }
+		// Inactive from the moment it is announced: the display's scene can go
+		// before the device's state reads inactive.
+		switch name {
+		case UIScene.willDeactivateNotification: inputs.deviceActive = false
+		case UIScene.didActivateNotification: inputs.deviceActive = true
+		default: break
+		}
+		update(.changed, description)
 	}
 
 	fileprivate func hostDidLayout() {
@@ -88,7 +161,22 @@ final class ExternalDisplayCoordinator {
 			updateWindow()
 			return
 		}
-		client.externalDisplayDidChange()
+		client.applyExternalDisplay(output, previous: output)
+	}
+
+	// MARK: - State
+
+	private func update(_ event: ExternalDisplayPolicy.Event, _ description: String) {
+		guard let client else {
+			log(description)
+			return
+		}
+		inputs.displayConnected = videoHost != nil
+		mode = ExternalDisplayPolicy.nextMode(mode, inputs: inputs, event: event)
+		let previous = output
+		output = ExternalDisplayPolicy.output(mode: mode, inputs: inputs)
+		log(description)
+		client.applyExternalDisplay(output, previous: previous)
 	}
 
 	private func updateWindow() {
@@ -106,12 +194,57 @@ final class ExternalDisplayCoordinator {
 			window.isHidden = false
 			self.window = window
 		}
-		client?.externalDisplayDidChange()
 	}
+
+	// MARK: - Log
+
+	private func log(_ event: String) {
+		sequence += 1
+		let uptime = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
+		let device = client?.deviceScene.map { Self.describe($0.activationState) } ?? "none"
+		let sessions = UIApplication.shared.openSessions
+			.map { Self.describe($0.role) }
+			.sorted()
+			.joined(separator: ",")
+		// Without a player the inputs and the output are the last player's.
+		let state = client == nil
+			? "no player"
+			: "in display=\(inputs.displayConnected) active=\(inputs.deviceActive)"
+				+ " pip=\(inputs.pictureInPictureActive)"
+				+ " | mode=\(mode.rawValue) video=\(output.placement.rawValue)"
+				+ " pipAllowed=\(output.allowsPictureInPicture) pause=\(output.pausesPlayback)"
+		let line = "External display #\(sequence) @\(uptime)s: \(event)"
+			+ " | device=\(device) screens=\(Self.screenCount) sessions=[\(sessions)] | \(state)"
+		Logger.shared.log(line, type: "Info")
+		Self.systemLog.notice("\(line, privacy: .public)")
+	}
+
+	/// The displays the device drives, the scene system aside: whether a display
+	/// is still plugged in while its scene is gone. Deprecated since iOS 16, read
+	/// for the log only.
+	private static var screenCount: Int { UIScreen.screens.count }
 
 	private static func describe(_ scene: UIWindowScene) -> String {
 		let size = scene.coordinateSpace.bounds.size
 		return "\(Int(size.width))x\(Int(size.height)) pt at \(scene.traitCollection.displayScale)x"
+	}
+
+	private static func describe(_ state: UIScene.ActivationState) -> String {
+		switch state {
+		case .unattached: return "unattached"
+		case .foregroundActive: return "foregroundActive"
+		case .foregroundInactive: return "foregroundInactive"
+		case .background: return "background"
+		@unknown default: return "unknown"
+		}
+	}
+
+	private static func describe(_ role: UISceneSession.Role) -> String {
+		switch role.rawValue {
+		case "UIWindowSceneSessionRoleApplication": return "app"
+		case let raw where ExternalDisplayPolicy.isExternalDisplayRole(raw): return "display"
+		case let raw: return raw
+		}
 	}
 }
 

@@ -57,8 +57,6 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 	private var isPictureInPictureHostVisible = false
 	private var hasRenderedFirstFrame = false
 	private var pictureInPictureAutoStartEnabled = false
-	private var pictureInPictureGate = AutomaticPictureInPictureGate()
-	private var isVideoOnExternalDisplay = false
 	#endif
 
 	override init() {
@@ -101,9 +99,6 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 	#if os(iOS)
 	@objc private func handleDidBecomeActive() {
 		guard !isShutDown else { return }
-		// Back in the foreground with no display, automatic PiP may come back.
-		pictureInPictureGate.update(videoOnExternalDisplay: isVideoOnExternalDisplay, appActive: true)
-		reconcilePictureInPictureState()
 		// A layer that failed in the background failed because decoding was not
 		// allowed there, not because of the stream: the next failure gets the
 		// full budget of decoder resets again.
@@ -487,17 +482,8 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 		#endif
 	}
 
-	func setExternalDisplayActive(_ active: Bool) {
-		#if os(iOS)
-		isVideoOnExternalDisplay = active
-		pictureInPictureGate.update(
-			videoOnExternalDisplay: active,
-			appActive: UIApplication.shared.applicationState == .active
-		)
-		reconcilePictureInPictureState()
-		#endif
-	}
-
+	/// The host shows the video on the device's screen. Picture in picture
+	/// exists only then: with no controller, nothing can start it.
 	func setPictureInPictureHostVisible(_ visible: Bool) {
 		#if os(iOS)
 		isPictureInPictureHostVisible = visible
@@ -553,10 +539,11 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 	private func reconcilePictureInPictureState(
 		allowManualStart: Bool = false
 	) {
-		guard !isShutDown,
-			  isPictureInPictureHostVisible,
-			  pictureInPictureAutoStartEnabled || allowManualStart,
-			  hasRenderedFirstFrame else {
+		guard !isShutDown, isPictureInPictureHostVisible, hasRenderedFirstFrame else {
+			releaseIdlePictureInPictureController()
+			return
+		}
+		guard pictureInPictureAutoStartEnabled || allowManualStart else {
 			pipController?.setAutoStartEnabled(false)
 			return
 		}
@@ -574,8 +561,22 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 					+ "(position=\(cachedPosition) duration=\(cachedDuration))",
 				type: "Info")
 		}
-		pipController?.setAutoStartEnabled(
-			pictureInPictureGate.allowsAutomaticStart(requested: pictureInPictureAutoStartEnabled))
+		pipController?.setAutoStartEnabled(pictureInPictureAutoStartEnabled)
+	}
+
+	/// A video that left the device's screen takes its controller along, so the
+	/// system has nothing to start automatically, however late its own start
+	/// arrives. One that is starting, up or closing stays until it has stopped:
+	/// the stop reconciles again.
+	private func releaseIdlePictureInPictureController() {
+		guard let controller = pipController else { return }
+		// Gives up the system's single automatic start slot first, as destroy() does.
+		controller.setAutoStartEnabled(false)
+		guard !controller.isPictureInPictureActive,
+			  !isPictureInPictureStarting,
+			  !isPictureInPictureStopping else { return }
+		pipController = nil
+		Logger.shared.log("PiP: controller released, the video is not on the device's screen", type: "Info")
 	}
 	#endif
 
@@ -845,6 +846,7 @@ extension MPVPlayerEngine: PiPControllerDelegate {
 	func pipController(_ controller: PiPController, didStartPictureInPicture: Bool) {
 		Logger.shared.log("PiP: did start = \(didStartPictureInPicture)", type: "Info")
 		isPictureInPictureStarting = false
+		if !didStartPictureInPicture { releasePictureInPictureControllerAfterCallback() }
 		// Ensure current time is synced when PiP starts
 		pipController?.setCurrentTimeFromSeconds(cachedPosition)
 		// Notify the host of the actual PiP active state. `didStartPictureInPicture`
@@ -876,6 +878,18 @@ extension MPVPlayerEngine: PiPControllerDelegate {
 		delegate?.engine(self, didChangePictureInPicture: false)
 		pictureInPictureStopIsRestore = false
 		isPictureInPictureStopping = false
+		releasePictureInPictureControllerAfterCallback()
+	}
+
+	/// A controller whose release waited for picture in picture to end goes now
+	/// if the video is still off the device's screen: on the next turn of the
+	/// run loop, not inside the controller's own callback.
+	private func releasePictureInPictureControllerAfterCallback() {
+		#if os(iOS)
+		DispatchQueue.main.async { [weak self] in
+			self?.reconcilePictureInPictureState()
+		}
+		#endif
 	}
 
 	func pipController(_ controller: PiPController, restoreUserInterfaceForPictureInPictureStop completionHandler: @escaping (Bool) -> Void) {

@@ -47,7 +47,7 @@ struct PlayerControlsRootView: View {
 				.gesture(surfaceDragGesture(size: size))
 				.gesture(holdSpeedGesture)
 
-			if viewModel.isVideoOnExternalDisplay {
+			if viewModel.externalDisplay.showsIndicator {
 				ExternalDisplayIndicator(
 					text: viewModel.str("playingOnExternalDisplay", "Playing on the external display")
 				)

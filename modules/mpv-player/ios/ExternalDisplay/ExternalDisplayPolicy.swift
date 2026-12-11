@@ -4,6 +4,11 @@ import Foundation
 /// HDMI cable, a dock, AR glasses, an AirPlay receiver used as a second screen):
 /// the video goes to the display and the device keeps the controls.
 ///
+/// One function computes everything the player shows from a few inputs and a
+/// single remembered fact, the mode. Where the video sits, whether picture in
+/// picture may exist and whether playback has to stop all come from the same
+/// answer, so no two of them can disagree about the device's state.
+///
 /// Kept free of UIKit so `scripts/ios/test-external-display-policy.sh` can run
 /// it on macOS. The reasons, with sources, are in
 /// `.claude/learned-facts/external-display-needs-scene-accessory.md`.
@@ -20,55 +25,85 @@ enum ExternalDisplayPolicy {
 		sceneRoleRawValues.contains(rawValue)
 	}
 
-	/// Whether the video moves to the display. Only a player that draws the video
-	/// itself has any (a Cast engine has none), and picture in picture owns the
-	/// video while it is up.
-	static func showsVideoExternally(
-		displayAvailable: Bool,
-		rendersLocally: Bool,
-		pictureInPictureActive: Bool
-	) -> Bool {
-		displayAvailable && rendersLocally && !pictureInPictureActive
+	/// Who the playback belongs to. `displaySession` holds from the moment the
+	/// display shows the video until the user is back on the device: the display
+	/// unplugged in front of them, or playback started again with no display.
+	/// Leaving the app also takes the display's scene away (iOS mirrors the next
+	/// app there), and the mode is what tells that apart from an unplug.
+	enum Mode: String {
+		case device
+		case displaySession
 	}
 
-	/// The device is the remote while the display shows the video, so its
-	/// controls stay up, as VLC keeps them.
-	static func allowsHidingControls(videoOnExternalDisplay: Bool) -> Bool {
-		!videoOnExternalDisplay
+	enum Placement: String {
+		case device
+		case display
+		/// In no window: the display's scene is gone but the session is still
+		/// the display's, so the video does not show up on the device.
+		case none
 	}
 
-	/// A display lost while the device is locked or the app is in the background
-	/// would leave playback running with nothing to watch, so it pauses. In the
-	/// foreground the video simply comes back to the device. A reconnect never
-	/// resumes playback on its own.
-	static func pausesOnDisplayLoss(
-		wasOnExternalDisplay: Bool,
-		isOnExternalDisplay: Bool,
-		appInBackground: Bool,
-		pictureInPictureActive: Bool
-	) -> Bool {
-		wasOnExternalDisplay && !isOnExternalDisplay && appInBackground && !pictureInPictureActive
+	struct Inputs: Equatable {
+		/// The display's scene is connected and has a window for the video.
+		var displayConnected = false
+		/// The scene the player is in is foreground active.
+		var deviceActive = true
+		var pictureInPictureActive = false
 	}
-}
 
-/// Automatic picture in picture starts as the app leaves the foreground, and
-/// would pull the video off the display. It stays off from the moment the video
-/// is on a display until the app is active again without one: leaving the app
-/// can disconnect the display's scene before the app is in the background, and
-/// turning automatic start back on in between would let the system start it.
-/// Starting picture in picture by hand is not affected.
-struct AutomaticPictureInPictureGate {
-	private(set) var suppressed = false
+	enum Event: String {
+		/// Any input changed.
+		case changed
+		/// The display's scene went away. `inputs.displayConnected` is already false.
+		case displayDisconnected
+		/// Playback started.
+		case playStarted
+	}
 
-	mutating func update(videoOnExternalDisplay: Bool, appActive: Bool) {
-		if videoOnExternalDisplay {
-			suppressed = true
-		} else if appActive {
-			suppressed = false
+	struct Output: Equatable {
+		let placement: Placement
+		/// Playback must stop: the session is the display's and nothing shows it.
+		let pausesPlayback: Bool
+		/// The device stands in for the display: the controls stay up and say
+		/// where the video is.
+		let showsIndicator: Bool
+
+		/// A picture in picture controller exists only for a video in the
+		/// device's window. Without one, the system has nothing to start on its
+		/// own, early or late, and the button has nothing to start either.
+		var allowsPictureInPicture: Bool { placement == .device }
+
+		static let device = Output(placement: .device, pausesPlayback: false, showsIndicator: false)
+	}
+
+	static func nextMode(_ mode: Mode, inputs: Inputs, event: Event) -> Mode {
+		if inputs.displayConnected && !inputs.pictureInPictureActive {
+			return .displaySession
+		}
+		switch event {
+		case .displayDisconnected where inputs.deviceActive:
+			// The app was in front of the user: the display was unplugged.
+			return .device
+		case .playStarted where !inputs.displayConnected:
+			return .device
+		default:
+			return mode
 		}
 	}
 
-	func allowsAutomaticStart(requested: Bool) -> Bool {
-		requested && !suppressed
+	static func output(mode: Mode, inputs: Inputs) -> Output {
+		let placement: Placement
+		if inputs.pictureInPictureActive {
+			placement = .device
+		} else if inputs.displayConnected {
+			placement = .display
+		} else {
+			placement = mode == .device ? .device : .none
+		}
+		return Output(
+			placement: placement,
+			pausesPlayback: mode == .displaySession && !inputs.displayConnected,
+			showsIndicator: mode == .displaySession
+		)
 	}
 }
