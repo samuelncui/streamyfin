@@ -538,10 +538,13 @@ final class PlayerViewModel: NSObject, ObservableObject {
 
 	/// Losing foreground without PiP withdraws this session from the barrier.
 	/// A window that is still on its way up counts: if it fails to appear,
-	/// the PiP change handler below withdraws instead.
+	/// the PiP change handler below withdraws instead. So does an external
+	/// display that still shows the video (the device was locked): it follows
+	/// the group, and pauseForLostExternalDisplay withdraws if it goes.
 	func syncPlayDidEnterBackground() {
 		guard isSyncPlayActive, rendering?.isPictureInPictureActive() != true,
-			rendering?.isPictureInPictureStarting != true
+			rendering?.isPictureInPictureStarting != true,
+			externalDisplay.placement != .display
 		else { return }
 		withdrawFromSyncPlay()
 	}
@@ -1489,12 +1492,17 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	}
 
 	/// The display's scene went while the user was away from the app (another
-	/// app, the lock screen): nothing shows the video, so playback stops, through
-	/// the same path as the lock screen's pause (SyncPlay included).
+	/// app, the lock screen): nothing shows the video, so playback stops. Only
+	/// this device lost its picture: in a SyncPlay group it steps out, as
+	/// leaving the app without a display does, and the others play on.
 	func pauseForLostExternalDisplay() {
 		guard !isTearingDown, let engine else { return }
 		Logger.shared.log("External display lost while away from the app: pausing", type: "Info")
-		self.engine(engine, requestsPlaying: false)
+		if isSyncPlayActive {
+			withdrawFromSyncPlay()
+		} else {
+			engine.pause()
+		}
 	}
 
 	// MARK: PiP / close

@@ -539,11 +539,13 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 	private func reconcilePictureInPictureState(
 		allowManualStart: Bool = false
 	) {
-		guard !isShutDown, isPictureInPictureHostVisible, hasRenderedFirstFrame else {
+		guard !isShutDown, isPictureInPictureHostVisible else {
 			releaseIdlePictureInPictureController()
 			return
 		}
-		guard pictureInPictureAutoStartEnabled || allowManualStart else {
+		// A new file keeps the controller, which stays possible across the
+		// swap; it only may not start until the new file has a frame.
+		guard hasRenderedFirstFrame, pictureInPictureAutoStartEnabled || allowManualStart else {
 			pipController?.setAutoStartEnabled(false)
 			return
 		}

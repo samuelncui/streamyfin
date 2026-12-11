@@ -43,11 +43,19 @@ enum ExternalDisplayPolicy {
 		case none
 	}
 
+	/// The state of the scene the player is in. Inactive is the passage between
+	/// the other two, and also an overlay over the app: Control Center, a system
+	/// alert, the app switcher on its way up.
+	enum DeviceState: String {
+		case active
+		case inactive
+		case background
+	}
+
 	struct Inputs: Equatable {
 		/// The display's scene is connected and has a window for the video.
 		var displayConnected = false
-		/// The scene the player is in is foreground active.
-		var deviceActive = true
+		var device = DeviceState.active
 		var pictureInPictureActive = false
 	}
 
@@ -63,6 +71,10 @@ enum ExternalDisplayPolicy {
 	struct Output: Equatable {
 		let placement: Placement
 		/// Playback must stop: the session is the display's and nothing shows it.
+		/// Not while the device is only inactive: a display that comes and goes
+		/// under an overlay (plugging in connects, drops and connects the scene
+		/// again) must not pause, and leaving the app reaches the background
+		/// within milliseconds of the disconnect.
 		let pausesPlayback: Bool
 		/// The device stands in for the display: the controls stay up and say
 		/// where the video is.
@@ -77,14 +89,20 @@ enum ExternalDisplayPolicy {
 	}
 
 	static func nextMode(_ mode: Mode, inputs: Inputs, event: Event) -> Mode {
-		if inputs.displayConnected && !inputs.pictureInPictureActive {
+		// The picture in picture window is on the device: whatever the display
+		// does meanwhile, the user is watching here.
+		if inputs.pictureInPictureActive {
+			return .device
+		}
+		if inputs.displayConnected {
 			return .displaySession
 		}
 		switch event {
-		case .displayDisconnected where inputs.deviceActive:
+		case .displayDisconnected where inputs.device == .active:
 			// The app was in front of the user: the display was unplugged.
 			return .device
-		case .playStarted where !inputs.displayConnected:
+		case .playStarted:
+			// With no display: the user takes the playback back to the device.
 			return .device
 		default:
 			return mode
@@ -102,7 +120,8 @@ enum ExternalDisplayPolicy {
 		}
 		return Output(
 			placement: placement,
-			pausesPlayback: mode == .displaySession && !inputs.displayConnected,
+			pausesPlayback: mode == .displaySession && !inputs.displayConnected
+				&& inputs.device != .inactive,
 			showsIndicator: mode == .displaySession
 		)
 	}

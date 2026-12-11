@@ -91,7 +91,7 @@ final class ExternalDisplayCoordinator {
 		mode = .device
 		inputs = ExternalDisplayPolicy.Inputs(
 			displayConnected: false,
-			deviceActive: UIApplication.shared.applicationState == .active,
+			device: Self.deviceState(UIApplication.shared.applicationState),
 			pictureInPictureActive: false
 		)
 		output = .device
@@ -144,11 +144,13 @@ final class ExternalDisplayCoordinator {
 			!Self.isExternalDisplay(scene),
 			client?.deviceScene.map({ $0 === scene }) ?? true
 		else { return }
-		// Inactive from the moment it is announced: the display's scene can go
-		// before the device's state reads inactive.
+		// Taken from the announcement, not read from the scene: the display's
+		// scene can go before the device's state reads inactive.
 		switch name {
-		case UIScene.willDeactivateNotification: inputs.deviceActive = false
-		case UIScene.didActivateNotification: inputs.deviceActive = true
+		case UIScene.willDeactivateNotification, UIScene.willEnterForegroundNotification:
+			inputs.device = .inactive
+		case UIScene.didEnterBackgroundNotification: inputs.device = .background
+		case UIScene.didActivateNotification: inputs.device = .active
 		default: break
 		}
 		update(.changed, description)
@@ -201,7 +203,7 @@ final class ExternalDisplayCoordinator {
 	private func log(_ event: String) {
 		sequence += 1
 		let uptime = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
-		let device = client?.deviceScene.map { Self.describe($0.activationState) } ?? "none"
+		let scene = client?.deviceScene.map { Self.describe($0.activationState) } ?? "none"
 		let sessions = UIApplication.shared.openSessions
 			.map { Self.describe($0.role) }
 			.sorted()
@@ -209,12 +211,12 @@ final class ExternalDisplayCoordinator {
 		// Without a player the inputs and the output are the last player's.
 		let state = client == nil
 			? "no player"
-			: "in display=\(inputs.displayConnected) active=\(inputs.deviceActive)"
+			: "in display=\(inputs.displayConnected) device=\(inputs.device.rawValue)"
 				+ " pip=\(inputs.pictureInPictureActive)"
 				+ " | mode=\(mode.rawValue) video=\(output.placement.rawValue)"
 				+ " pipAllowed=\(output.allowsPictureInPicture) pause=\(output.pausesPlayback)"
 		let line = "External display #\(sequence) @\(uptime)s: \(event)"
-			+ " | device=\(device) screens=\(Self.screenCount) sessions=[\(sessions)] | \(state)"
+			+ " | scene=\(scene) screens=\(Self.screenCount) sessions=[\(sessions)] | \(state)"
 		Logger.shared.log(line, type: "Info")
 		Self.systemLog.notice("\(line, privacy: .public)")
 	}
@@ -227,6 +229,15 @@ final class ExternalDisplayCoordinator {
 	private static func describe(_ scene: UIWindowScene) -> String {
 		let size = scene.coordinateSpace.bounds.size
 		return "\(Int(size.width))x\(Int(size.height)) pt at \(scene.traitCollection.displayScale)x"
+	}
+
+	private static func deviceState(_ state: UIApplication.State) -> ExternalDisplayPolicy.DeviceState {
+		switch state {
+		case .active: return .active
+		case .inactive: return .inactive
+		case .background: return .background
+		@unknown default: return .inactive
+		}
 	}
 
 	private static func describe(_ state: UIScene.ActivationState) -> String {
