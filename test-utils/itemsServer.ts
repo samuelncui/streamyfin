@@ -32,7 +32,8 @@ const hasAnyOf = (wanted: string[], own: string[] | null | undefined) =>
  *
  * `seen` lists the requests in order. After `hold()`, answers wait for the
  * function it returned (only those it is given a test for), and a request
- * cancelled meanwhile fails as one does.
+ * cancelled meanwhile fails as one does. After `fail()`, the requests it is
+ * given a test for are answered 503, until the function it returned is called.
  */
 export const makeItemsServer = (
   library: BaseItemDto[],
@@ -45,17 +46,20 @@ export const makeItemsServer = (
   const seen: SeenItemsRequest[] = [];
   let gate: Promise<void> | undefined;
   let isHeld = (_params: URLSearchParams) => true;
+  let isFailing = (_params: URLSearchParams) => false;
 
   const answer = (params: URLSearchParams) => {
     const ids = params.get("ids") ? params.getAll("ids") : [];
     const from = params.get("nameStartsWithOrGreater")?.toLowerCase();
+    const below = params.get("nameLessThan")?.toLowerCase();
     const found = library.filter(
       (item) =>
         (ids.length === 0 || ids.includes(item.Id ?? "")) &&
         hasAnyOf(params.getAll("genres"), item.Genres) &&
         hasAnyOf(params.getAll("tags"), item.Tags) &&
         hasAnyOf(params.getAll("years"), [String(item.ProductionYear)]) &&
-        (!from || (item.Name ?? "").toLowerCase() >= from),
+        (!from || (item.Name ?? "").toLowerCase() >= from) &&
+        (!below || (item.Name ?? "").toLowerCase() < below),
     );
     if (params.get("sortBy") === "Random") {
       const turn = (seen.length * 7) % Math.max(found.length, 1);
@@ -101,6 +105,7 @@ export const makeItemsServer = (
       );
       await Promise.race([gate, cancelled]);
     }
+    if (isFailing(request.params)) return [503, {}];
     return [200, answer(request.params)];
   });
 
@@ -111,6 +116,12 @@ export const makeItemsServer = (
     lists: () => seen.filter(({ params }) => params.get("limit") !== "0"),
     /** The requests that only ask how many items there are. */
     counts: () => seen.filter(({ params }) => params.get("limit") === "0"),
+    fail: (matching: (params: URLSearchParams) => boolean) => {
+      isFailing = matching;
+      return () => {
+        isFailing = () => false;
+      };
+    },
     hold: (matching = (_params: URLSearchParams) => true) => {
       isHeld = matching;
       let release = () => {};

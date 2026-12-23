@@ -1,6 +1,5 @@
 import type { LibraryApiGetItemsRequest } from "@jellyfin/sdk/lib/generated-client/api/library-api";
 import {
-  type InfiniteData,
   type QueryKey,
   useInfiniteQuery,
   useQueryClient,
@@ -12,7 +11,7 @@ import { apiAtom } from "@/providers/JellyfinProvider";
 import {
   fetchItemsPage,
   type ItemsCursor,
-  type ItemsPage,
+  type ListStart,
   pickCountQuery,
 } from "@/utils/library/itemsPage";
 import type {
@@ -20,13 +19,11 @@ import type {
   MatchList,
 } from "@/utils/library/libraryItemsQuery";
 
-type Pages = InfiniteData<ItemsPage | null, ItemsCursor | null>;
-
 /** What a grid lists. `limit` is the size of a page the server answers alone. */
 export type GridRequest = ItemsRequest &
   Required<Pick<LibraryApiGetItemsRequest, "limit">>;
 
-interface GridSource {
+export interface GridSource {
   /** Null while the page cannot tell yet: nothing is asked for before that. */
   request: GridRequest | null;
   /** The language filters, see `libraryLanguageOptions`. */
@@ -35,16 +32,19 @@ interface GridSource {
 
 /**
  * The pages of a library's or a collection's grid, "match all" included. The
- * key has to name everything the request depends on, its `matchAll` as well.
+ * key has to name everything the request depends on, its `matchAll` as well,
+ * and where the pages start and which way they go.
  */
 export const useItemsPages = ({
   queryKey,
   request,
   options,
-  placeholderData,
+  start,
+  backwards,
 }: GridSource & {
   queryKey: QueryKey;
-  placeholderData?: (previous: Pages | undefined) => Pages | undefined;
+  start?: ListStart;
+  backwards?: boolean;
 }) => {
   const api = useAtomValue(apiAtom);
   const query = useInfiniteQuery({
@@ -58,20 +58,18 @@ export const useItemsPages = ({
         request,
         options,
         cursor: pageParam,
+        start,
+        backwards,
         signal,
       }),
     initialPageParam: null as ItemsCursor | null,
     getNextPageParam: (page) => page?.next,
     enabled: !!api && !!request,
-    placeholderData,
   });
 
   // React Query cancels the requests it is waiting for. The page read ahead is
-  // not one of them, so it is ended here: with the list, or once a list that
-  // still stands in for the next one has been left.
-  const ahead = query.isPlaceholderData
-    ? undefined
-    : query.data?.pages.at(-1)?.next?.ahead;
+  // not one of them, so it is ended here, with the list.
+  const ahead = query.data?.pages.at(-1)?.next?.ahead;
   useEffect(() => ahead?.cancel, [ahead]);
 
   return query;
