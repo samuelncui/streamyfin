@@ -475,6 +475,9 @@ export const buildMetadata = (item: BaseItemDto, api: Api | null) => {
     // Fetched natively for the Control Center, so it needs the headers too.
     artworkHeaders: getJellyfinHeadersForUrl(artworkUri, api?.basePath),
     isEpisode,
+    durationSec: item.RunTimeTicks
+      ? ticksToSeconds(item.RunTimeTicks)
+      : undefined,
   };
 };
 
