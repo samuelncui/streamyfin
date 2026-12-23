@@ -180,3 +180,9 @@ export const PLAY_STARTING_OPACITY = 0.6;
 
 /** How long, in ms, the light band takes to cross the Play button and come back while its press is starting. */
 export const PLAY_STARTING_SWEEP_DURATION = 1400;
+
+/**
+ * HEVC level 5.1 as Jellyfin counts it (level_idc). The mpv profile never
+ * claims less: it is what every device was promised before the device was asked.
+ */
+export const MIN_HEVC_LEVEL = 153;
