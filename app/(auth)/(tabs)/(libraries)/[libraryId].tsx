@@ -45,7 +45,7 @@ import {
 import { TAB_HEIGHT } from "@/constants/Values";
 import useRouter from "@/hooks/useAppRouter";
 import { useLanguageFilters } from "@/hooks/useLanguageFilters";
-import { useLibraryFilters } from "@/hooks/useLibraryFilters";
+import { useLibraryFilters, useScreenFilter } from "@/hooks/useLibraryFilters";
 import { useLibraryPlayQueue } from "@/hooks/useLibraryPlayQueue";
 import { useLibraryTabs } from "@/hooks/useLibraryTabs";
 import { useOrientation } from "@/hooks/useOrientation";
@@ -132,21 +132,31 @@ const LibraryPage = () => {
   const filterOptions = useQueryFilterOptions(libraryId);
   const { width: windowWidth } = useWindowDimensions();
 
-  const [selectedGenres, setSelectedGenres] = useAtom(genreFilterAtom);
-  const [selectedOfficialRatings, setSelectedOfficialRatings] = useAtom(
+  const [selectedGenres, setSelectedGenres] = useScreenFilter(
+    genreFilterAtom,
+    libraryId,
+  );
+  const [selectedOfficialRatings, setSelectedOfficialRatings] = useScreenFilter(
     officialRatingFilterAtom,
+    libraryId,
   );
-  const [selectedYears, setSelectedYears] = useAtom(yearFilterAtom);
-  const [selectedTags, setSelectedTags] = useAtom(tagsFilterAtom);
-  const [selectedAudioLanguages, setSelectedAudioLanguages] = useAtom(
+  const [selectedYears, setSelectedYears] = useScreenFilter(
+    yearFilterAtom,
+    libraryId,
+  );
+  const [selectedTags, setSelectedTags] = useScreenFilter(
+    tagsFilterAtom,
+    libraryId,
+  );
+  const [selectedAudioLanguages, setSelectedAudioLanguages] = useScreenFilter(
     audioLanguageFilterAtom,
+    libraryId,
   );
-  const [selectedSubtitleLanguages, setSelectedSubtitleLanguages] = useAtom(
-    subtitleLanguageFilterAtom,
-  );
-  const [sortBy, _setSortBy] = useAtom(sortByAtom);
-  const [filterBy, _setFilterBy] = useAtom(filterByAtom);
-  const [sortOrder, _setSortOrder] = useAtom(sortOrderAtom);
+  const [selectedSubtitleLanguages, setSelectedSubtitleLanguages] =
+    useScreenFilter(subtitleLanguageFilterAtom, libraryId);
+  const [sortBy, _setSortBy] = useScreenFilter(sortByAtom, libraryId);
+  const [filterBy, _setFilterBy] = useScreenFilter(filterByAtom, libraryId);
+  const [sortOrder, _setSortOrder] = useScreenFilter(sortOrderAtom, libraryId);
   const setFilterOwner = useSetAtom(filterOwnerAtom);
   // What the item query runs on. The atoms above are shared with every other
   // library screen and only hold this library's selection once the focus
@@ -194,6 +204,10 @@ const LibraryPage = () => {
   // never runs again and the wrong library's filters stay applied.
   useFocusEffect(
     useCallback(() => {
+      // First, since the setters below only write what is this library's, and
+      // in the same batch: no render sees its name on another one's filters.
+      setFilterOwner(libraryId);
+
       const urlParamsKey = `${searchParams.sortBy ?? ""}|${
         searchParams.sortOrder ?? ""
       }|${searchParams.filterBy ?? ""}`;
@@ -251,9 +265,6 @@ const LibraryPage = () => {
       setSelectedSubtitleLanguages(
         getMultiFilterPreference(libraryId, subtitleLanguagePreference),
       );
-
-      // Last, and in the same batch: from here on the atoms are this library's.
-      setFilterOwner(libraryId);
     }, [
       libraryId,
       sortOrderPreference,
@@ -308,34 +319,34 @@ const LibraryPage = () => {
 
   // Genres / years / tags: save the per-library memory then update the active
   // atom (mirrors saveSortBy, and avoids a save-effect that would write the
-  // outgoing library's selection onto the incoming one).
+  // outgoing library's selection onto the incoming one). A functional update,
+  // unlike saveSortBy: a multiple choice applies as its list closes, with the
+  // setter of the render that opened it, so nothing here or in the setters
+  // below may be read from that render.
   const setGenres = useCallback(
     (genres: string[]) => {
-      setGenrePreference({ ...genrePreference, [libraryId]: genres });
+      setGenrePreference((saved) => ({ ...saved, [libraryId]: genres }));
       setSelectedGenres(genres);
     },
-    [libraryId, genrePreference, setGenrePreference, setSelectedGenres],
+    [libraryId, setGenrePreference, setSelectedGenres],
   );
 
   const setYears = useCallback(
     (years: string[]) => {
-      setYearPreference({ ...yearPreference, [libraryId]: years });
+      setYearPreference((saved) => ({ ...saved, [libraryId]: years }));
       setSelectedYears(years);
     },
-    [libraryId, yearPreference, setYearPreference, setSelectedYears],
+    [libraryId, setYearPreference, setSelectedYears],
   );
 
   const setTags = useCallback(
     (tags: string[]) => {
-      setTagPreference({ ...tagPreference, [libraryId]: tags });
+      setTagPreference((saved) => ({ ...saved, [libraryId]: tags }));
       setSelectedTags(tags);
     },
-    [libraryId, tagPreference, setTagPreference, setSelectedTags],
+    [libraryId, setTagPreference, setSelectedTags],
   );
 
-  // A functional update, unlike the setters above: the language sheet stays
-  // open across picks and keeps calling the setter of the render that opened
-  // it, so nothing here may be read from that render.
   const setAudioLanguages = useCallback(
     (languages: string[]) => {
       setAudioLanguagePreference((saved) => ({
@@ -358,8 +369,6 @@ const LibraryPage = () => {
     [libraryId, setSubtitleLanguagePreference, setSelectedSubtitleLanguages],
   );
 
-  // Functional, like the language setters: the phone chip's sheet stays open
-  // across picks and keeps calling the setter of the render that opened it.
   const setOfficialRatings = useCallback(
     (ratings: string[]) => {
       setOfficialRatingPreference((saved) => ({
@@ -728,6 +737,7 @@ const LibraryPage = () => {
                 values={selectedGenres}
                 title={t("library.filters.genres")}
                 renderItemLabel={(item) => item.toString()}
+                multiple
               />
             ),
           },
@@ -742,6 +752,7 @@ const LibraryPage = () => {
                 values={selectedYears}
                 title={t("library.filters.years")}
                 renderItemLabel={(item) => item.toString()}
+                multiple
               />
             ),
           },
@@ -756,6 +767,7 @@ const LibraryPage = () => {
                 values={selectedTags}
                 title={t("library.filters.tags")}
                 renderItemLabel={(item) => item.toString()}
+                multiple
               />
             ),
           },
