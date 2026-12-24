@@ -305,8 +305,6 @@ test("keeps Android TV row navigation native and traps horizontal exits", async 
 // a loader at that moment left Android TV with no button to focus.
 test("keeps the TV filter bar mounted while a new filter loads", async () => {
   stubReactNative({ OS: "android", isTV: true });
-  const showOptions = jest.fn();
-  jest.mocked(useTVOptionModal).mockReturnValue({ showOptions });
   const api = await renderCollection(4);
   await screen.findByText("Movie 1");
   const genreFilter = screen.getByText("library.filters.genres");
@@ -326,7 +324,7 @@ test("keeps the TV filter bar mounted while a new filter loads", async () => {
   );
 
   await fireEvent.press(genreFilter);
-  await act(async () => showOptions.mock.lastCall?.[0].onSelect("Drama"));
+  await act(async () => mockShowOptions.mock.lastCall?.[0].onSelect("Drama"));
 
   expect(screen.queryByText("Movie 1")).toBeNull();
   expect(screen.queryByText("library.filters.genres")).toBe(genreFilter);
