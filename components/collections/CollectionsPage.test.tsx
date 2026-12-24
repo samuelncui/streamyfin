@@ -324,7 +324,7 @@ test("keeps the TV filter bar mounted while a new filter loads", async () => {
   );
 
   await fireEvent.press(genreFilter);
-  await act(async () => mockShowOptions.mock.lastCall?.[0].onSelect("Drama"));
+  await pressCard("Drama");
 
   expect(screen.queryByText("Movie 1")).toBeNull();
   expect(screen.queryByText("library.filters.genres")).toBe(genreFilter);
