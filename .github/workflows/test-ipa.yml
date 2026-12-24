@@ -1,0 +1,81 @@
+name: Test IPA
+
+# Only on test branches of a fork: the checks and an unsigned iPhone IPA of this branch.
+on:
+  push:
+    branches: ["test/**"]
+
+permissions:
+  contents: read
+
+env:
+  EXPO_PUBLIC_GIT_BRANCH: ${{ github.ref_name }}
+  EXPO_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+  EXPO_PUBLIC_GIT_RUN_NUMBER: ${{ github.run_number }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        command: [typecheck, check, "i18n:check", "test:unit"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run ${{ matrix.command }}
+
+  swift-checks:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/ios/run-native-checks.sh
+
+  # The IPA job would hold a Mac runner while MPVKit is still being built.
+  mpvkit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          url=$(grep -oE 'https://[^"]*MPVKit\.podspec' app.json)
+          until curl -fsSL -o MPVKit.podspec "$url"; do sleep 60; done
+          cat MPVKit.podspec
+
+  ipa:
+    needs: mpvkit
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-ccache
+        with:
+          key: ios-phone-unsigned
+      - run: bun run prebuild
+      - env:
+          EXPO_TV: 0
+        run: bun run ios:unsigned-build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: streamyfin-test-ipa
+          path: build/*.ipa
+          retention-days: 14
+          if-no-files-found: error
