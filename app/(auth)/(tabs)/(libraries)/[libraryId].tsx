@@ -10,6 +10,7 @@ import {
   useInfiniteQuery,
   useIsFetching,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   useFocusEffect,
@@ -408,6 +409,7 @@ const LibraryPage = () => {
   );
 
   const nrOfCols = posterGridColumns(windowWidth);
+  const queryClient = useQueryClient();
 
   const {
     data: library,
@@ -693,9 +695,16 @@ const LibraryPage = () => {
     pagination;
   // Set when nothing was ever loaded and nothing is loading. Without the library
   // the item query is disabled, so it is the library that has to be asked again.
+  // The tab counts fail with the list and sit under its key: ask for both.
   const retryLoad =
     !data && !isLoading
-      ? () => void (library ? pagination.refetch() : refetchLibrary())
+      ? () =>
+          void (library
+            ? queryClient.refetchQueries({
+                queryKey: ["library-items", libraryId],
+                type: "active",
+              })
+            : refetchLibrary())
       : undefined;
 
   // The jump whose titles the phone list holds: the one being left, until the

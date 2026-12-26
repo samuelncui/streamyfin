@@ -222,9 +222,14 @@ jest.mock("@/components/library/AlphabetRail", () => {
 jest.mock("@/components/library/LibraryPlayButtons", () => ({
   LibraryPlayButtons: () => null,
 }));
-jest.mock("@/components/library/LibraryTabs", () => ({
-  LibraryTabs: () => null,
-}));
+// The labels only: the phone's control is the system's own on iOS.
+jest.mock("@/components/library/LibraryTabs", () => {
+  const { Text } = jest.requireActual("react-native");
+  return {
+    LibraryTabs: ({ tabs }: { tabs: string[] }) =>
+      tabs.map((tab) => <Text key={tab}>{`library.tabs.${tab}`}</Text>),
+  };
+});
 jest.mock("@/components/tv/TVButton", () => ({
   TVButton: jest.requireActual("react-native").Pressable,
 }));
@@ -423,6 +428,21 @@ describe.each([
     },
   );
 
+  // The counts behind the tabs fail along with the first page.
+  test("brings the library's tabs back with Retry", async () => {
+    mockVersion = "12.0.0";
+    down.add("items");
+    await renderLibrary(LIBRARY_ID, shows(1));
+    await screen.findByText("common.something_went_wrong");
+    expect(screen.queryByText("library.tabs.collections")).toBeNull();
+
+    down.clear();
+    await fireEvent.press(screen.getByText("home.retry"));
+
+    expect(await screen.findByText("Show 1")).toBeTruthy();
+    expect(await screen.findByText("library.tabs.collections")).toBeTruthy();
+  });
+
   // Offline, React Query pauses the retries: the query never turns failed.
   test("does not call a list empty while its retries are paused", async () => {
     down.add("items");
@@ -435,13 +455,15 @@ describe.each([
       { networkMode: "offlineFirst", retry: 1, retryDelay: 0 },
     );
 
-    await waitFor(() =>
-      expect(
-        client.getQueryCache().findAll({ fetchStatus: "paused" }),
-      ).not.toHaveLength(0),
-    );
+    // Waited for on screen: the cache changes before the page renders it.
+    expect(await screen.findByText("common.something_went_wrong")).toBeTruthy();
     expect(screen.queryByText("library.no_results")).toBeNull();
-    expect(screen.getByText("common.something_went_wrong")).toBeTruthy();
+    expect(
+      client.getQueryCache().findAll({
+        queryKey: ["library-items"],
+        fetchStatus: "paused",
+      }),
+    ).not.toHaveLength(0);
   });
 
   test("says a library with nothing in it has no results", async () => {

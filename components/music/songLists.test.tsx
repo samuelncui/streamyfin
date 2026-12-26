@@ -144,13 +144,12 @@ test("does not call the Songs tab empty while its retries are paused", async () 
     </QueryClientProvider>,
   );
 
-  await waitFor(() =>
-    expect(
-      client.getQueryCache().findAll({ fetchStatus: "paused" }),
-    ).toHaveLength(1),
-  );
+  // Waited for on screen: the cache changes before the screen renders it.
+  expect(await screen.findByText("common.something_went_wrong")).toBeTruthy();
   expect(screen.queryByText("music.no_songs")).toBeNull();
-  expect(screen.getByText("common.something_went_wrong")).toBeTruthy();
+  expect(
+    client.getQueryCache().findAll({ fetchStatus: "paused" }),
+  ).toHaveLength(1);
 });
 
 describe.each([
