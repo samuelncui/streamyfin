@@ -38,6 +38,9 @@ export const TVTypography = {
 
 export type TVTypographyKey = keyof typeof TVTypography;
 
+/** The room a line of text takes, in font sizes, also in taller scripts. */
+export const TV_LINE_HEIGHT = 1.3;
+
 // =============================================================================
 // SCALING
 // =============================================================================

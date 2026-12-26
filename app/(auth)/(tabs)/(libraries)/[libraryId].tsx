@@ -1,18 +1,13 @@
 import type {
   BaseItemDto,
-  BaseItemDtoQueryResult,
   ItemFilter,
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { getLibraryApi } from "@jellyfin/sdk/lib/utils/api";
-import { FlashList } from "@shopify/flash-list";
-import {
-  keepPreviousData,
-  useInfiniteQuery,
-  useIsFetching,
-  useQuery,
-} from "@tanstack/react-query";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
+import { useQuery } from "@tanstack/react-query";
 import {
   useFocusEffect,
+  useIsFocused,
   useLocalSearchParams,
   useNavigation,
 } from "expo-router";
@@ -27,8 +22,10 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { FlatList, Platform, useWindowDimensions, View } from "react-native";
+import { toast } from "sonner-native";
 import { posterGridColumns } from "@/components/cards/posterGridColumns";
 import { useCardGrid } from "@/components/cards/useCardGrid";
+import { usePlacedCards } from "@/components/cards/usePlacedCards";
 import {
   HeaderButton,
   HeaderButtonGroup,
@@ -40,6 +37,7 @@ import { OfficialRatingsFilterButton } from "@/components/filters/OfficialRating
 import { ResetFiltersButton } from "@/components/filters/ResetFiltersButton";
 import { Loader } from "@/components/Loader";
 import { AlphabetRail } from "@/components/library/AlphabetRail";
+import { GridRetry } from "@/components/library/GridRetry";
 import { LibraryPlayButtons } from "@/components/library/LibraryPlayButtons";
 import { LibraryTabs } from "@/components/library/LibraryTabs";
 import {
@@ -49,11 +47,13 @@ import {
 import { PlaylistOptionsSheet } from "@/components/music/PlaylistOptionsSheet";
 import { TAB_HEIGHT } from "@/constants/Values";
 import useRouter from "@/hooks/useAppRouter";
+import { isCountable, useItemsGrid } from "@/hooks/useItemsGrid";
+import { type GridRequest, usePrefetchPickCounts } from "@/hooks/useItemsPages";
+import { useKeptPlace } from "@/hooks/useKeptPlace";
 import { useLanguageFilters } from "@/hooks/useLanguageFilters";
 import { useLibraryFilters, useScreenFilter } from "@/hooks/useLibraryFilters";
 import { useLibraryPlayQueue } from "@/hooks/useLibraryPlayQueue";
 import { useLibraryTabs } from "@/hooks/useLibraryTabs";
-import { useOrientation } from "@/hooks/useOrientation";
 import { useQueryFilterOptions } from "@/hooks/useQueryFilterOptions";
 import { useRefreshLibraryOnFocus } from "@/hooks/useRefreshLibraryOnFocus";
 import { useRemovePlaylistVideo } from "@/hooks/useRemovePlaylistVideo";
@@ -73,6 +73,8 @@ import {
   getMultiFilterPreference,
   getSortByPreference,
   getSortOrderPreference,
+  matchAllAtom,
+  matchAllPreferenceAtom,
   officialRatingFilterAtom,
   officialRatingPreferenceAtom,
   SortByOption,
@@ -90,13 +92,12 @@ import {
   yearFilterAtom,
   yearPreferenceAtom,
 } from "@/utils/atoms/filters";
-import { alphabetJumpParams } from "@/utils/jellyfin/alphabetJump";
+import { beforeLetterParams } from "@/utils/jellyfin/alphabetJump";
 import { describeValueShape, isJellyfinId } from "@/utils/jellyfin/itemId";
 import {
   getLanguageFilterLabel,
   withSelectedLanguages,
 } from "@/utils/jellyfin/languageFilters";
-import { nextStartIndex } from "@/utils/jellyfin/search";
 import { supportsNameBounds } from "@/utils/jellyfin/serverVersion";
 import {
   buildLibraryItemsQuery,
@@ -104,12 +105,13 @@ import {
   keepsPlaylistOrder,
   type LibraryItemsFilter,
   libraryLanguageOptions,
+  type MatchList,
+  withMatchAll,
 } from "@/utils/library/libraryItemsQuery";
 import { sortOptionsFor } from "@/utils/library/librarySortOptions";
 import {
   getLibraryTabFilters,
   getLibraryTabQuery,
-  isLibraryTabCountQueryKey,
   libraryTabUsesFilterBar,
 } from "@/utils/library/libraryTabs";
 import {
@@ -128,6 +130,8 @@ const OUTGOING_LIST_OPACITY = 0.4;
  * brings it as its own padding; a tab without one has to leave it itself.
  */
 const LIST_HEADER_GAP = 16;
+/** Nothing is placed yet. */
+const NO_PLACES = { items: [], first: 0, length: 0, openAt: 0, serial: 0 };
 
 const LibraryPage = () => {
   const searchParams = useLocalSearchParams() as {
@@ -160,6 +164,7 @@ const LibraryPage = () => {
     tagsFilterAtom,
     libraryId,
   );
+  const [matchAll, setMatchAll] = useScreenFilter(matchAllAtom, libraryId);
   const [selectedAudioLanguages, setSelectedAudioLanguages] = useScreenFilter(
     audioLanguageFilterAtom,
     libraryId,
@@ -199,14 +204,15 @@ const LibraryPage = () => {
   );
   const [yearPreference, setYearPreference] = useAtom(yearPreferenceAtom);
   const [tagPreference, setTagPreference] = useAtom(tagPreferenceAtom);
+  const [matchAllPreference, setMatchAllPreference] = useAtom(
+    matchAllPreferenceAtom,
+  );
   const [audioLanguagePreference, setAudioLanguagePreference] = useAtom(
     audioLanguagePreferenceAtom,
   );
   const [subtitleLanguagePreference, setSubtitleLanguagePreference] = useAtom(
     subtitleLanguagePreferenceAtom,
   );
-
-  const { orientation } = useOrientation();
 
   // Fallback refresh for newly added content when returning to the library
   // (primary path is the LibraryChanged WebSocket event).
@@ -285,6 +291,7 @@ const LibraryPage = () => {
       );
       setSelectedYears(getMultiFilterPreference(libraryId, yearPreference));
       setSelectedTags(getMultiFilterPreference(libraryId, tagPreference));
+      setMatchAll(getMultiFilterPreference(libraryId, matchAllPreference));
       setSelectedAudioLanguages(
         getMultiFilterPreference(libraryId, audioLanguagePreference),
       );
@@ -303,12 +310,14 @@ const LibraryPage = () => {
       officialRatingPreference,
       yearPreference,
       tagPreference,
+      matchAllPreference,
       audioLanguagePreference,
       subtitleLanguagePreference,
       setSelectedGenres,
       setSelectedOfficialRatings,
       setSelectedYears,
       setSelectedTags,
+      setMatchAll,
       setSelectedAudioLanguages,
       setSelectedSubtitleLanguages,
       setFilterOwner,
@@ -343,18 +352,37 @@ const LibraryPage = () => {
     [libraryId, filterByPreference, setFilterByPreference, _setFilterBy],
   );
 
-  // Genres / years / tags: save the per-library memory then update the active
-  // atom (mirrors saveSortBy, and avoids a save-effect that would write the
-  // outgoing library's selection onto the incoming one). A functional update,
-  // unlike saveSortBy: a multiple choice applies as its list closes, with the
-  // setter of the render that opened it, so nothing here or in the setters
-  // below may be read from that render.
+  // Genres / years / tags, and how the picks of a list combine: save the
+  // per-library memory then update the active atom (mirrors saveSortBy, and
+  // avoids a save-effect that would write the outgoing library's selection
+  // onto the incoming one). A functional update, unlike saveSortBy: a multiple
+  // choice applies as its list closes, with the setter of the render that
+  // opened it, so nothing here or in the setters below may be read from that
+  // render.
+  const setListMatchAll = useCallback(
+    (list: MatchList, all: boolean) => {
+      setMatchAllPreference((saved) => ({
+        ...saved,
+        [libraryId]: withMatchAll(
+          getMultiFilterPreference(libraryId, saved),
+          list,
+          all,
+        ),
+      }));
+      setMatchAll((current) => withMatchAll(current, list, all));
+    },
+    [libraryId, setMatchAllPreference, setMatchAll],
+  );
+
+  // The phone's list hands back how its picks combine together with them, so
+  // that closing it asks the server once.
   const setGenres = useCallback(
-    (genres: string[]) => {
+    (genres: string[], all?: boolean) => {
       setGenrePreference((saved) => ({ ...saved, [libraryId]: genres }));
       setSelectedGenres(genres);
+      if (all !== undefined) setListMatchAll("genres", all);
     },
-    [libraryId, setGenrePreference, setSelectedGenres],
+    [libraryId, setGenrePreference, setSelectedGenres, setListMatchAll],
   );
 
   const setYears = useCallback(
@@ -366,11 +394,12 @@ const LibraryPage = () => {
   );
 
   const setTags = useCallback(
-    (tags: string[]) => {
+    (tags: string[], all?: boolean) => {
       setTagPreference((saved) => ({ ...saved, [libraryId]: tags }));
       setSelectedTags(tags);
+      if (all !== undefined) setListMatchAll("tags", all);
     },
-    [libraryId, setTagPreference, setSelectedTags],
+    [libraryId, setTagPreference, setSelectedTags, setListMatchAll],
   );
 
   const setAudioLanguages = useCallback(
@@ -539,6 +568,7 @@ const LibraryPage = () => {
           ownFilters.officialRatings,
           ownFilters.years,
           ownFilters.tags,
+          ownFilters.matchAll,
           ownFilters.audioLanguages,
           ownFilters.subtitleLanguages,
           ownFilters.sortBy,
@@ -555,10 +585,7 @@ const LibraryPage = () => {
   // transparent and the system insets the list under it, React Native clamps
   // a scroll to offset 0, which is behind the header, and a list that has just
   // mounted has no inset yet to aim at.
-  const filterSignature = [
-    activeTab,
-    ...filterKey.map((values) => values.join(",")),
-  ].join("|");
+  const filterSignature = JSON.stringify([activeTab, ...filterKey]);
 
   // The alphabet picker. A letter is a place in the list the tab and the
   // filters describe, so it is remembered with their signature and only
@@ -587,14 +614,7 @@ const LibraryPage = () => {
       })),
     [filterSignature],
   );
-  const jumpParams = useMemo(
-    () =>
-      alphabetJumpParams(
-        jumpLetter,
-        ownFilters?.sortOrder[0] === SortOrderOption.Descending,
-      ),
-    [jumpLetter, ownFilters?.sortOrder],
-  );
+  const isDescending = ownFilters?.sortOrder[0] === SortOrderOption.Descending;
 
   // What the filter bar selects. The grid and the Play All / Shuffle queue
   // are both built from it, so they cannot drift apart. Null until the
@@ -613,6 +633,7 @@ const LibraryPage = () => {
         officialRatings: ownFilters.officialRatings,
         years: ownFilters.years,
         tags: ownFilters.tags,
+        matchAll: ownFilters.matchAll,
         audioLanguages: ownFilters.audioLanguages,
         subtitleLanguages: ownFilters.subtitleLanguages,
         serverVersion,
@@ -627,93 +648,73 @@ const LibraryPage = () => {
     ],
   );
 
-  const fetchItems = useCallback(
-    async ({
-      pageParam,
-    }: {
-      pageParam: number;
-    }): Promise<BaseItemDtoQueryResult | null> => {
-      if (!api || !library || !libraryFilter) return null;
-
-      // The filter bar's part comes from the filter Play All queues from, so
-      // the two cannot drift apart. A collections or playlists tab swaps it,
-      // and the item type, for its own.
-      const itemsQuery = buildLibraryItemsQuery(libraryFilter);
-      const response = await getLibraryApi(api).getItems(
-        {
+  // The filter bar's part comes from the filter Play All queues from, so the
+  // two cannot drift apart. A collections or playlists tab swaps it, and the
+  // item type, for its own.
+  const itemsQuery = libraryFilter && buildLibraryItemsQuery(libraryFilter);
+  const listRequest: GridRequest | null =
+    user?.Id && library && itemsQuery
+      ? {
           userId: itemsQuery.userId,
           parentId: itemsQuery.parentId,
           recursive: itemsQuery.recursive,
           collapseBoxSetItems: itemsQuery.collapseBoxSetItems,
           ...getLibraryTabFilters(activeTab, itemsQuery),
           ...getLibraryTabQuery(activeTab, library, Platform.isTV),
-          ...jumpParams,
           limit: PAGE_SIZE,
-          startIndex: pageParam,
           enableImageTypes: ["Primary", "Backdrop", "Banner", "Thumb"],
           imageTypeLimit: 1,
           fields: ["PrimaryImageAspectRatio", "SortName"],
-        },
-        // The language filters are part of the filter bar: off the items tab
-        // they apply as little as its genres do.
-        hasFilterBar ? libraryLanguageOptions(libraryFilter) : undefined,
-      );
-
-      return response.data || null;
-    },
-    [api, library, libraryFilter, activeTab, hasFilterBar, jumpParams],
-  );
+        }
+      : null;
+  // The language filters are part of the filter bar: off the items tab they
+  // apply as little as its genres do.
+  const listOptions =
+    hasFilterBar && libraryFilter
+      ? libraryLanguageOptions(libraryFilter)
+      : undefined;
+  const prefetchPickCounts = usePrefetchPickCounts({
+    request: listRequest,
+    options: listOptions,
+  });
 
   const itemsQueryKey = [
     "library-items",
     libraryId,
     activeTab,
     ...filterKey,
-    jumpParams,
-    // Which sort key goes to the server can depend on its version.
+    // The sort key sent and how "match all" compares names depend on it.
     serverVersion,
   ];
-  const pagination = useInfiniteQuery({
+  // The grid is as long as the list, and a letter is a place in it.
+  const itemsGrid = useItemsGrid({
     queryKey: itemsQueryKey,
-    queryFn: fetchItems,
-    // A jump moves within the list already on screen, so that list stays up
-    // until the new page lands. Falling back to the loader would unmount the
-    // page, and on TV take the focus off the letter that was just pressed.
-    placeholderData: jumpLetter ? keepPreviousData : undefined,
-    getNextPageParam: (_lastPage, pages) => nextStartIndex(pages),
-    initialPageParam: 0,
-    enabled: !!api && !!user?.Id && !!library && !!libraryFilter,
+    listKey: filterSignature,
+    request: listRequest,
+    options: listOptions,
+    jump:
+      jump && jumpLetter
+        ? {
+            before: beforeLetterParams(jumpLetter, isDescending),
+            serial: jump.serial,
+          }
+        : null,
   });
-  const { data, fetchNextPage, hasNextPage, isLoading, isPlaceholderData } =
-    pagination;
-
-  // The jump whose titles the phone list holds: the one being left, until the
-  // new ones land. A list that started over any sooner would do so on the old
-  // titles, and then keep the first of them in place as they are replaced:
-  // back from G to C it opened at the G titles.
-  const shownJump = useRef(0);
-  if (!isPlaceholderData) shownJump.current = jump?.serial ?? 0;
-
-  // A list of this library on its way for the first time. With a letter
-  // chosen and a list still on screen that is a jump landing, and the list
-  // being left is dimmed until then. A tab loading for the first time is not:
-  // it has no list to dim, only its loader. The tab counts share the key
-  // prefix and are no list at all.
-  const isFirstFetch =
-    useIsFetching({
-      queryKey: ["library-items", libraryId],
-      predicate: (query) =>
-        query.state.data === undefined &&
-        !isLibraryTabCountQueryKey(query.queryKey),
-    }) > 0;
-  const isJumpLanding = jumpLetter !== null && isFirstFetch;
-
-  const flatData = useMemo(() => {
-    return (
-      (data?.pages.flatMap((p) => p?.Items).filter(Boolean) as BaseItemDto[]) ||
-      []
-    );
-  }, [data]);
+  const places = itemsGrid.shown ?? NO_PLACES;
+  // On TV the grid has a button for it. A phone tells when the grid is there to
+  // be seen, and takes it back once nothing is missing. The message leaves by
+  // itself before that, as any other does: scrolling on asks again too.
+  const isFocused = useIsFocused();
+  useEffect(() => {
+    if (Platform.isTV || !itemsGrid.failedAt || !isFocused) return;
+    toast.error(t("common.something_went_wrong"), {
+      id: "library-grid",
+      action: { label: t("home.retry"), onClick: itemsGrid.retry },
+    });
+    return () => {
+      toast.dismiss("library-grid");
+    };
+  }, [itemsGrid.failedAt, isFocused]);
 
   // A playlist normally opens the music playlist screen, which plays its
   // entries through the music player. The ones listed under a library hold that
@@ -732,13 +733,23 @@ const LibraryPage = () => {
   const removePlaylistVideo = useRemovePlaylistVideo(libraryId);
 
   const grid = useCardGrid({
-    items: Platform.isTV ? [] : flatData,
+    items: Platform.isTV ? NO_PLACES.items : places.items,
     columns: nrOfCols,
     enableActionSheet: true,
     onRemoveFromPlaylist:
       isPlaylistPage && !Platform.isTV ? removePlaylistVideo : undefined,
     onPressItem: activeTab === "playlists" ? openPlaylistAsGrid : undefined,
   });
+  // Another number for every list that is started, also for one that was there
+  // before. A list works out where its rows stand from the first one it has
+  // measured, and keeps that for the rows it has drawn: whenever the cards get
+  // another width, it is started over.
+  const listOnScreen = useRef({ shows: "", number: 0 });
+  const shows = `${nrOfCols}|${grid.cardWidth}|${filterSignature}`;
+  if (listOnScreen.current.shows !== shows)
+    listOnScreen.current = { shows, number: listOnScreen.current.number + 1 };
+  const listKey = String(listOnScreen.current.number);
+  const placedCards = usePlacedCards(grid, places, listKey);
 
   const generalFilters = useFilterOptions();
   // The two language filters, described once for the mobile chips and the TV
@@ -814,6 +825,8 @@ const LibraryPage = () => {
                 title={t("library.filters.genres")}
                 renderItemLabel={(item) => item.toString()}
                 multiple
+                matchAll={matchAll.includes("genres")}
+                onMatchAllDraft={(picks) => prefetchPickCounts("genres", picks)}
               />
             ),
           },
@@ -844,6 +857,8 @@ const LibraryPage = () => {
                 title={t("library.filters.tags")}
                 renderItemLabel={(item) => item.toString()}
                 multiple
+                matchAll={matchAll.includes("tags")}
+                onMatchAllDraft={(picks) => prefetchPickCounts("tags", picks)}
               />
             ),
           },
@@ -944,6 +959,8 @@ const LibraryPage = () => {
       setYears,
       selectedTags,
       setTags,
+      matchAll,
+      prefetchPickCounts,
       library,
       selectedOfficialRatings,
       setOfficialRatings,
@@ -962,6 +979,22 @@ const LibraryPage = () => {
 
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
+  // Only iOS draws the header over the list.
+  const coveredByHeader = Platform.OS === "ios" ? headerHeight : 0;
+  const listRef = useRef<FlashListRef<(typeof placedCards.data)[number]>>(null);
+  const keptPlace = useKeptPlace({
+    listRef,
+    listKey,
+    isMeasured: placedCards.isMeasured,
+    destination: {
+      list: filterSignature,
+      serial: places.serial,
+      place: places.openAt,
+    },
+    columns: nrOfCols,
+    rowGap: grid.rowGap,
+    coveredByHeader,
+  });
   // The tabs and the filter bar, which the letter rail has to start below.
   const [listHeaderHeight, setListHeaderHeight] = useState(0);
 
@@ -971,7 +1004,7 @@ const LibraryPage = () => {
   // containers, which no player opens one after another.
   const canQueue =
     hasFilterBar && !!library && isQueueableLibrary(library.CollectionType);
-  const isEmpty = flatData.length === 0;
+  const isEmpty = places.length === 0;
   const [playlistOptionsOpen, setPlaylistOptionsOpen] = useState(false);
   // The header has one right-hand slot, so everything that goes there is set
   // in one place. A show library gets Upcoming and is never queueable, so the
@@ -1032,7 +1065,11 @@ const LibraryPage = () => {
     isStarting,
   ]);
 
-  const posterOpacity = isJumpLanding ? OUTGOING_LIST_OPACITY : 1;
+  // The list a letter leaves is dimmed until the one it leads to is there.
+  const posterOpacity = itemsGrid.isJumping ? OUTGOING_LIST_OPACITY : 1;
+  // Of too many picks that must all match, no letter's place can be told.
+  const canShowLetters =
+    canJumpToLetter && !!listRequest && isCountable(listRequest);
   if (Platform.isTV) {
     return (
       <TVLibraryContent
@@ -1042,13 +1079,12 @@ const LibraryPage = () => {
         fromSeeAll={fromSeeAll}
         ready={!isLibraryLoading && !!ownFilters}
         tabState={tabState}
-        flatData={flatData}
-        pagination={pagination}
-        resultKey={JSON.stringify([...itemsQueryKey, jump?.serial ?? 0])}
+        itemsGrid={itemsGrid}
         filters={{
           genres: [selectedGenres, setGenres],
           years: [selectedYears, setYears],
           tags: [selectedTags, setTags],
+          matchAll: [matchAll, setListMatchAll],
           officialRatings: [selectedOfficialRatings, setOfficialRatings],
           languages: languageFilterEntries,
           sortBy: [activeSort.sortBy, setSortBy],
@@ -1059,15 +1095,16 @@ const LibraryPage = () => {
         queue={canQueue ? { playAll, shuffle } : undefined}
         openUpcoming={showUpcoming ? openUpcoming : undefined}
         jumpLetter={jumpLetter}
-        jumpTo={canJumpToLetter ? jumpTo : undefined}
+        jumpTo={canShowLetters ? jumpTo : undefined}
         posterOpacity={posterOpacity}
       />
     );
   }
 
-  // Keep tabs mounted while their new list loads. Without its own filters
-  // the query has not started, which is not an empty library.
-  if (isLibraryLoading || !ownFilters || (isLoading && !hasTabs))
+  // Keep tabs and filters mounted while their new list loads: with "match all"
+  // that can take seconds, and the picks are what to change. Without its own
+  // filters the query has not started, which is not an empty library.
+  if (isLibraryLoading || !ownFilters)
     return (
       <View className='w-full h-full flex items-center justify-center'>
         <Loader />
@@ -1077,11 +1114,16 @@ const LibraryPage = () => {
   return (
     <>
       <FlashList
-        key={`${orientation}|${filterSignature}|${shownJump.current}`}
+        ref={listRef}
+        key={listKey}
+        onLoad={placedCards.onLoad}
+        // The top is above offset 0 where the header covers the list, and iOS
+        // refuses to be sent there otherwise.
+        scrollToOverflowEnabled
         style={{ opacity: posterOpacity }}
         ListEmptyComponent={
           <View className='flex flex-col items-center justify-center h-full'>
-            {isLoading ? (
+            {itemsGrid.isLoading ? (
               <Loader />
             ) : (
               <Text className='font-bold text-xl text-neutral-500'>
@@ -1091,17 +1133,25 @@ const LibraryPage = () => {
           </View>
         }
         contentInsetAdjustmentBehavior='automatic'
-        data={grid.data}
-        renderItem={grid.renderItem}
-        extraData={[orientation, nrOfCols]}
-        keyExtractor={grid.keyExtractor}
+        data={placedCards.data}
+        renderItem={placedCards.renderItem}
+        extraData={nrOfCols}
+        keyExtractor={placedCards.keyExtractor}
         numColumns={nrOfCols}
-        onEndReached={() => {
-          if (hasNextPage) {
-            fetchNextPage();
-          }
+        onViewableItemsChanged={(info) => {
+          if (keptPlace.isStanding()) itemsGrid.onViewableItemsChanged(info);
         }}
-        onEndReachedThreshold={1}
+        onScrollBeginDrag={keptPlace.onScrollBeginDrag}
+        onScroll={keptPlace.onScroll}
+        onScrollToTop={keptPlace.onScrollToTop}
+        ListFooterComponent={
+          itemsGrid.failedAt > 0 ? (
+            <GridRetry
+              isRetrying={itemsGrid.isReading}
+              onRetry={itemsGrid.retry}
+            />
+          ) : undefined
+        }
         ListHeaderComponent={
           <View
             onLayout={(event) =>
@@ -1123,13 +1173,12 @@ const LibraryPage = () => {
           </View>
         }
         contentContainerStyle={{
-          paddingBottom: 24,
+          paddingBottom: 24 - grid.rowGap,
           paddingLeft: insets.left,
           paddingRight: insets.right,
         }}
-        ItemSeparatorComponent={() => <View style={{ height: grid.rowGap }} />}
       />
-      {canJumpToLetter && (
+      {canShowLetters && (
         <AlphabetRail
           active={jumpLetter}
           onSelect={jumpTo}
@@ -1137,7 +1186,7 @@ const LibraryPage = () => {
           // a floating tab bar. On Android the screen ends where they begin,
           // and clearing them again there left the rail centred too high.
           style={{
-            top: Platform.OS === "ios" ? headerHeight : 0,
+            top: coveredByHeader,
             bottom: Platform.OS === "ios" ? TAB_HEIGHT + insets.bottom : 0,
             right: insets.right,
           }}
