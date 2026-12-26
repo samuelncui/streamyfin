@@ -17,7 +17,10 @@ import { Text } from "@/components/common/Text";
 import { WatchedIndicator } from "@/components/WatchedIndicator";
 import { Colors } from "@/constants/Colors";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
-import { useScaledTVTypography } from "@/constants/TVTypography";
+import {
+  TV_LINE_HEIGHT,
+  useScaledTVTypography,
+} from "@/constants/TVTypography";
 import { apiAtom } from "@/providers/JellyfinProvider";
 import { episodeCode } from "@/utils/episodeLabel";
 import { resolveItemImageUrl } from "@/utils/jellyfin/image/getItemImageUrl";
@@ -92,8 +95,6 @@ export interface TVPosterCardProps {
 const POSTER_IMAGE_STYLE = { width: "100%", height: "100%" } as const;
 
 const DEFAULT_TITLE_LINES = 3;
-/** The room a line of text takes, in font sizes, also in taller scripts. */
-export const TV_LINE_HEIGHT = 1.3;
 
 /**
  * The most room a portrait card takes, with its longest title and a line below

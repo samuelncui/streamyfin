@@ -30,15 +30,14 @@ import {
 } from "@/components/library/TVLibraryToolbar";
 import { TVFocusablePoster } from "@/components/tv";
 import { TVGridRetry } from "@/components/tv/TVGridRetry";
-import {
-  TV_LINE_HEIGHT,
-  TVPosterCard,
-  tvPosterCardHeight,
-} from "@/components/tv/TVPosterCard";
+import { TVPosterCard, tvPosterCardHeight } from "@/components/tv/TVPosterCard";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
 import { TVSheetTiming } from "@/constants/TVSheet";
 import { getTVContentTop } from "@/constants/TVSizes";
-import { useScaledTVTypography } from "@/constants/TVTypography";
+import {
+  TV_LINE_HEIGHT,
+  useScaledTVTypography,
+} from "@/constants/TVTypography";
 import useRouter from "@/hooks/useAppRouter";
 import { useFilterReset } from "@/hooks/useFilterReset";
 import type { useItemsGrid } from "@/hooks/useItemsGrid";

@@ -250,7 +250,6 @@ jest.mock("@/components/tv/TVPosterCard", () => {
   const { useEffect } = jest.requireActual("react");
   const { Text } = jest.requireActual("react-native");
   return {
-    TV_LINE_HEIGHT: 1.3,
     tvPosterCardHeight: () => 430,
     TVPosterCard: ({
       item,
