@@ -83,7 +83,7 @@ export const TVStudioPage: React.FC<{ studioId: string }> = ({ studioId }) => {
       {isLoading ? (
         <Loader />
       ) : retryLoad ? (
-        <TVLoadError onRetry={retryLoad} />
+        <TVLoadError onRetry={retryLoad} hasTVPreferredFocus />
       ) : items.length === 0 ? (
         <Text
           style={{

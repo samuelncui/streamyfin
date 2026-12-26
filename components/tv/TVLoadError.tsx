@@ -5,7 +5,14 @@ import { useScaledTVTypography } from "@/constants/TVTypography";
 import { TVGridRetry } from "./TVGridRetry";
 
 /** The TV's LoadError, see components/common/LoadError. */
-export function TVLoadError({ onRetry }: { onRetry: () => void }) {
+export function TVLoadError({
+  onRetry,
+  hasTVPreferredFocus,
+}: {
+  onRetry: () => void;
+  /** For a pushed screen where Retry is all there is to focus. */
+  hasTVPreferredFocus?: boolean;
+}) {
   const { t } = useTranslation();
   const { body } = useScaledTVTypography();
 
@@ -16,7 +23,10 @@ export function TVLoadError({ onRetry }: { onRetry: () => void }) {
       <Text style={{ fontSize: body, color: "#737373", textAlign: "center" }}>
         {t("common.something_went_wrong")}
       </Text>
-      <TVGridRetry onRetry={onRetry} />
+      <TVGridRetry
+        onRetry={onRetry}
+        hasTVPreferredFocus={hasTVPreferredFocus}
+      />
     </View>
   );
 }

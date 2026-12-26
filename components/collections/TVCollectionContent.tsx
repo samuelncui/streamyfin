@@ -298,7 +298,9 @@ export function TVCollectionContent({
 
   if (!collection) {
     if (isLoading) return loader;
-    return retryLoad ? <TVLoadError onRetry={retryLoad} /> : null;
+    return retryLoad ? (
+      <TVLoadError onRetry={retryLoad} hasTVPreferredFocus />
+    ) : null;
   }
 
   const filters = (

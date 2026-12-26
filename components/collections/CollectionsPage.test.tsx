@@ -590,6 +590,13 @@ test.each([
     expect(await screen.findByText("common.something_went_wrong")).toBeTruthy();
     expect(screen.queryByText("search.no_results")).toBeNull();
 
+    // Without the collection there is nothing else on the TV to focus; with it
+    // the filter buttons hold the preferred focus.
+    const retry = screen.getByRole("button", { name: "home.retry" });
+    expect(!!retry.props.hasTVPreferredFocus).toBe(
+      isTV && request === "collection",
+    );
+
     down.clear();
     await fireEvent.press(screen.getByText("home.retry"));
 

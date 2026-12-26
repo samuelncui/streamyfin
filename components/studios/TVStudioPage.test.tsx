@@ -115,6 +115,10 @@ describe("TVStudioPage", () => {
 
     expect(screen.getByText("common.something_went_wrong")).toBeTruthy();
     expect(screen.queryByText("search.no_results")).toBeNull();
+    // Nothing else on the page can take the focus.
+    expect(
+      screen.getByText("home.retry").parent?.props.hasTVPreferredFocus,
+    ).toBe(true);
     await fireEvent.press(screen.getByText("home.retry"));
     expect(mockRetryLoad).toHaveBeenCalledTimes(1);
   });
