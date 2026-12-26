@@ -4,8 +4,10 @@
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import { FlashList } from "@shopify/flash-list";
 import {
+  onlineManager,
   QueryCache,
   QueryClient,
+  type QueryClientConfig,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import {
@@ -93,6 +95,8 @@ afterEach(() => {
   mockWindow = LANDSCAPE;
   mockLoadsAtOnce = true;
   filterAnswer = ALL_FILTERS;
+  down.clear();
+  onlineManager.setOnline(true);
   // What a library remembers of its filters.
   clearMmkv();
   jest.restoreAllMocks();
@@ -146,12 +150,13 @@ jest.mock("@/components/filters/FilterSheetContent", () => ({
 // The settings only read its table of bitrates. The component pulls in the
 // bottom sheet, which needs the native worklets.
 // The list renders its header, where the phone keeps the filter bar, what it
-// shows when empty, and its end.
+// shows when empty, the title at its top, and its end.
 const mockScrollToIndex = jest.fn();
 /** Whether a list has drawn its first rows as soon as it has any. */
 let mockLoadsAtOnce = true;
 jest.mock("@shopify/flash-list", () => {
   const { useEffect, useImperativeHandle } = jest.requireActual("react");
+  const { Text } = jest.requireActual("react-native");
   return {
     FlashList: jest.fn(
       ({
@@ -163,7 +168,7 @@ jest.mock("@shopify/flash-list", () => {
         ListFooterComponent,
       }: {
         ref?: Ref<unknown>;
-        data: unknown[];
+        data: { Name?: string }[];
         onLoad?: () => void;
         ListHeaderComponent?: ReactNode;
         ListEmptyComponent?: ReactNode;
@@ -182,6 +187,7 @@ jest.mock("@shopify/flash-list", () => {
           <>
             {ListHeaderComponent}
             {ListEmptyComponent}
+            <Text>{data[0]?.Name}</Text>
             {ListFooterComponent}
           </>
         );
@@ -257,9 +263,14 @@ jest.mock("@/components/library/AlphabetRail", () => {
 jest.mock("@/components/library/LibraryPlayButtons", () => ({
   LibraryPlayButtons: () => null,
 }));
-jest.mock("@/components/library/LibraryTabs", () => ({
-  LibraryTabs: () => null,
-}));
+// The labels only: the phone's control is the system's own on iOS.
+jest.mock("@/components/library/LibraryTabs", () => {
+  const { Text } = jest.requireActual("react-native");
+  return {
+    LibraryTabs: ({ tabs }: { tabs: string[] }) =>
+      tabs.map((tab) => <Text key={tab}>{`library.tabs.${tab}`}</Text>),
+  };
+});
 jest.mock("@/components/tv/TVButton", () => ({
   TVButton: jest.requireActual("react-native").Pressable,
 }));
@@ -320,6 +331,9 @@ const ALL_FILTERS = { Genres: ["Drama"], Years: [2021], Tags: ["Family"] };
 // What `/Items/Filters` answers; a promise that never settles is still loading.
 let filterAnswer: object | Promise<never> = ALL_FILTERS;
 
+// The requests the server answers with a 500.
+const down = new Set<"library" | "items">();
+
 /** What the server answers to `GET /Items` for a library of these items. */
 const listedItems = (items: { Id: string; Name: string }[], url: string) => {
   const params = new URL(url).searchParams;
@@ -341,11 +355,13 @@ const libraryServer = (
   api.mock
     .onGet(/\/Items\/Filters2?\?/)
     .reply(async () => [200, await filterAnswer]);
-  api.mock.onGet(new RegExp(`/Items/${LIBRARY_ID}\\?`)).reply(200, {
-    Id: LIBRARY_ID,
-    Name: "Films",
-    ...library,
-  });
+  api.mock
+    .onGet(new RegExp(`/Items/${LIBRARY_ID}\\?`))
+    .reply(() =>
+      down.has("library")
+        ? [500]
+        : [200, { Id: LIBRARY_ID, Name: "Films", ...library }],
+    );
   api.mock.onGet(/\/Items\/[^/?]+\?/).reply(400, VALIDATION_PROBLEM);
   api.mock
     .onGet(/\/Playlists\/[^/]+\/Items/)
@@ -353,7 +369,9 @@ const libraryServer = (
   api.mock.onDelete(/\/Playlists\/[^/]+\/Items/).reply(204);
   api.mock
     .onGet(/\/Items\?/)
-    .reply(({ url }) => [200, listedItems(items, url!)]);
+    .reply(({ url }) =>
+      down.has("items") ? [500] : [200, listedItems(items, url!)],
+    );
   return api;
 };
 
@@ -362,6 +380,7 @@ const renderLibrary = async (
   items: { Id: string; Name: string }[] = [],
   library?: LibraryKind,
   prepare?: (api: ReturnType<typeof makeApi>) => void,
+  queries?: NonNullable<QueryClientConfig["defaultOptions"]>["queries"],
 ) => {
   mockParams.current = { libraryId };
   const api = libraryServer(items, library);
@@ -371,7 +390,11 @@ const renderLibrary = async (
   const client = new QueryClient({
     queryCache: new QueryCache({ onError: (error) => errors.push(error) }),
     defaultOptions: {
-      queries: { gcTime: Number.POSITIVE_INFINITY, retry: false },
+      queries: {
+        gcTime: Number.POSITIVE_INFINITY,
+        retry: false,
+        ...queries,
+      },
       mutations: { gcTime: Number.POSITIVE_INFINITY },
     },
   });
@@ -452,6 +475,71 @@ describe.each([
     await renderLibrary("notification.click");
 
     expect(screen.getByText("not_found.title")).toBeTruthy();
+  });
+
+  test.each(["items", "library"] as const)(
+    "says the list could not be loaded when the %s request fails, and Retry loads it",
+    async (request) => {
+      down.add(request);
+      await renderLibrary(LIBRARY_ID, shows(1));
+
+      expect(
+        await screen.findByText("common.something_went_wrong"),
+      ).toBeTruthy();
+      expect(screen.queryByText("library.no_results")).toBeNull();
+
+      down.clear();
+      await fireEvent.press(screen.getByText("home.retry"));
+
+      // The phone's stand-in list shows the title at its top only.
+      expect(await screen.findByText("Show 1")).toBeTruthy();
+      expect(screen.queryByText("common.something_went_wrong")).toBeNull();
+    },
+  );
+
+  // The counts behind the tabs fail along with the first page.
+  test("brings the library's tabs back with Retry", async () => {
+    mockVersion = "12.0.0";
+    down.add("items");
+    await renderLibrary(LIBRARY_ID, shows(1));
+    await screen.findByText("common.something_went_wrong");
+    expect(screen.queryByText("library.tabs.collections")).toBeNull();
+
+    down.clear();
+    await fireEvent.press(screen.getByText("home.retry"));
+
+    expect(await screen.findByText("Show 1")).toBeTruthy();
+    expect(await screen.findByText("library.tabs.collections")).toBeTruthy();
+  });
+
+  // Offline, React Query pauses the retries: the query never turns failed.
+  test("does not call a list empty while its retries are paused", async () => {
+    down.add("items");
+    onlineManager.setOnline(false);
+    const { client } = await renderLibrary(
+      LIBRARY_ID,
+      shows(1),
+      undefined,
+      undefined,
+      { networkMode: "offlineFirst", retry: 1, retryDelay: 0 },
+    );
+
+    // Waited for on screen: the cache changes before the page renders it.
+    expect(await screen.findByText("common.something_went_wrong")).toBeTruthy();
+    expect(screen.queryByText("library.no_results")).toBeNull();
+    expect(
+      client.getQueryCache().findAll({
+        queryKey: ["library-items"],
+        fetchStatus: "paused",
+      }),
+    ).not.toHaveLength(0);
+  });
+
+  test("says a library with nothing in it has no results", async () => {
+    await renderLibrary(LIBRARY_ID);
+
+    expect(await screen.findByText("library.no_results")).toBeTruthy();
+    expect(screen.queryByText("common.something_went_wrong")).toBeNull();
   });
 
   test("still asks for a library named by its id", async () => {

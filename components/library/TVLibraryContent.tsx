@@ -30,6 +30,7 @@ import {
 } from "@/components/library/TVLibraryToolbar";
 import { TVFocusablePoster } from "@/components/tv";
 import { TVGridRetry } from "@/components/tv/TVGridRetry";
+import { TVLoadError } from "@/components/tv/TVLoadError";
 import { TVPosterCard, tvPosterCardHeight } from "@/components/tv/TVPosterCard";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
 import { TVSheetTiming } from "@/constants/TVSheet";
@@ -104,6 +105,8 @@ interface Props {
   ready: boolean;
   tabState: ReturnType<typeof useLibraryTabs>;
   itemsGrid: ReturnType<typeof useItemsGrid>;
+  /** Set when the first page could not be loaded. */
+  retryLoad?: () => void;
   filters: {
     genres: FilterControl;
     years: FilterControl;
@@ -132,6 +135,7 @@ export function TVLibraryContent({
   ready,
   tabState,
   itemsGrid,
+  retryLoad,
   filters,
   queue,
   openUpcoming,
@@ -883,7 +887,9 @@ export function TVLibraryContent({
         ItemSeparatorComponent={RowSeparator}
         ListHeaderComponent={toolbar}
         ListEmptyComponent={
-          isLoading ? undefined : (
+          isLoading ? undefined : retryLoad ? (
+            <TVLoadError onRetry={retryLoad} />
+          ) : (
             <View
               style={{
                 flex: 1,

@@ -4,7 +4,13 @@ import { Text } from "@/components/common/Text";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 import { TVButton } from "./TVButton";
 
-export function TVGridRetry({ onRetry }: { onRetry: () => void }) {
+export function TVGridRetry({
+  onRetry,
+  hasTVPreferredFocus,
+}: {
+  onRetry: () => void;
+  hasTVPreferredFocus?: boolean;
+}) {
   const { t } = useTranslation();
   const { body } = useScaledTVTypography();
 
@@ -13,7 +19,11 @@ export function TVGridRetry({ onRetry }: { onRetry: () => void }) {
       autoFocus
       style={{ alignItems: "center", paddingVertical: 12 }}
     >
-      <TVButton variant='secondary' onPress={onRetry}>
+      <TVButton
+        variant='secondary'
+        onPress={onRetry}
+        hasTVPreferredFocus={hasTVPreferredFocus}
+      >
         <Text style={{ color: "#FFFFFF", fontSize: body }}>
           {t("home.retry")}
         </Text>

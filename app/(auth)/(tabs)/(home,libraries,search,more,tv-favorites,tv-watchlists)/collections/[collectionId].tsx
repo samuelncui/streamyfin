@@ -18,6 +18,7 @@ import { FlatList, Platform, useWindowDimensions, View } from "react-native";
 import { posterGridColumns } from "@/components/cards/posterGridColumns";
 import { useCardGrid } from "@/components/cards/useCardGrid";
 import { TVCollectionContent } from "@/components/collections/TVCollectionContent";
+import { LoadError } from "@/components/common/LoadError";
 import { Text } from "@/components/common/Text";
 import { FilterButton } from "@/components/filters/FilterButton";
 import { ResetFiltersButton } from "@/components/filters/ResetFiltersButton";
@@ -96,7 +97,11 @@ const page: React.FC = () => {
   // change under a collection that another screen covers.
   const ownFilters = useLibraryFilters(collectionId);
 
-  const { data: collection, isLoading: isCollectionLoading } = useQuery({
+  const {
+    data: collection,
+    isLoading: isCollectionLoading,
+    refetch: refetchCollection,
+  } = useQuery({
     queryKey: ["collection", collectionId],
     queryFn: async () => {
       if (!api) return null;
@@ -262,6 +267,11 @@ const page: React.FC = () => {
     );
   }, [data]);
 
+  // Without the collection the item query is disabled, so it is the collection
+  // that has to be asked again.
+  const retryLoad = () =>
+    void (collection ? pagination.refetch() : refetchCollection());
+
   const nrOfCols = posterGridColumns(windowWidth);
   const grid = useCardGrid({
     items: flatData,
@@ -414,6 +424,7 @@ const page: React.FC = () => {
         pagination={pagination}
         resultKey={JSON.stringify(itemsQueryKey)}
         isLoading={isLoading || isCollectionLoading || !ownFilters}
+        retryLoad={!collection || !data ? retryLoad : undefined}
         loader={<CollectionLoader />}
       />
     );
@@ -423,7 +434,7 @@ const page: React.FC = () => {
   // collection. The filters stay up while a new list loads: with "match all"
   // that can take seconds, and the picks are what to change.
   if (isCollectionLoading || !ownFilters) return <CollectionLoader />;
-  if (!collection) return null;
+  if (!collection) return <LoadError onRetry={retryLoad} />;
 
   return (
     <>
@@ -434,10 +445,12 @@ const page: React.FC = () => {
           <View className='flex flex-col items-center justify-center h-full'>
             {isLoading ? (
               <Loader />
-            ) : (
+            ) : data ? (
               <Text className='font-bold text-xl text-neutral-500'>
                 {t("search.no_results")}
               </Text>
+            ) : (
+              <LoadError onRetry={retryLoad} />
             )}
           </View>
         }

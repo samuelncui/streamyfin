@@ -6,11 +6,11 @@ import { useAtom } from "jotai";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshControl, View } from "react-native";
+import { LoadError } from "@/components/common/LoadError";
 import { Text } from "@/components/common/Text";
 import { Loader } from "@/components/Loader";
 import { useMusicLibraryId } from "@/components/music/MusicLibraryContext";
 import { MusicListFooter } from "@/components/music/MusicListFooter";
-import { MusicLoadError } from "@/components/music/MusicLoadError";
 import { MusicPlayAllHeader } from "@/components/music/MusicPlayAllHeader";
 import { MusicTrackItem } from "@/components/music/MusicTrackItem";
 import { TrackOptionsSheets } from "@/components/music/TrackOptionsSheets";
@@ -38,7 +38,6 @@ export default function SongsScreen() {
   const {
     data,
     isLoading,
-    isError,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
@@ -113,9 +112,9 @@ export default function SongsScreen() {
     );
   }
 
-  // A first page that failed is not an empty library.
-  if (isError && songs.length === 0) {
-    return <MusicLoadError onRetry={refetch} />;
+  // A first page that never arrived is not an empty library.
+  if (!data) {
+    return <LoadError onRetry={refetch} />;
   }
 
   if (songs.length === 0) {

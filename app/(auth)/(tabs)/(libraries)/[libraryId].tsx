@@ -4,7 +4,7 @@ import type {
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { getLibraryApi } from "@jellyfin/sdk/lib/utils/api";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useFocusEffect,
   useIsFocused,
@@ -31,6 +31,7 @@ import {
   HeaderButtonGroup,
 } from "@/components/common/HeaderButton";
 import { HeaderIcon } from "@/components/common/HeaderIcon";
+import { LoadError } from "@/components/common/LoadError";
 import { Text } from "@/components/common/Text";
 import { FilterButton } from "@/components/filters/FilterButton";
 import { OfficialRatingsFilterButton } from "@/components/filters/OfficialRatingsFilterButton";
@@ -436,8 +437,13 @@ const LibraryPage = () => {
   );
 
   const nrOfCols = posterGridColumns(windowWidth);
+  const queryClient = useQueryClient();
 
-  const { data: library, isLoading: isLibraryLoading } = useQuery({
+  const {
+    data: library,
+    isLoading: isLibraryLoading,
+    refetch: refetchLibrary,
+  } = useQuery({
     queryKey: ["library", libraryId],
     queryFn: async () => {
       if (!api) return null;
@@ -715,6 +721,19 @@ const LibraryPage = () => {
       toast.dismiss("library-grid");
     };
   }, [itemsGrid.failedAt, isFocused]);
+  // Set when nothing was ever loaded and nothing is loading. Without the library
+  // the item query is disabled, so it is the library that has to be asked again.
+  // The tab counts fail with the list and sit under its key: ask for both.
+  const retryLoad =
+    !itemsGrid.shown && !itemsGrid.isLoading
+      ? () =>
+          void (library
+            ? queryClient.refetchQueries({
+                queryKey: ["library-items", libraryId],
+                type: "active",
+              })
+            : refetchLibrary())
+      : undefined;
 
   // A playlist normally opens the music playlist screen, which plays its
   // entries through the music player. The ones listed under a library hold that
@@ -1080,6 +1099,7 @@ const LibraryPage = () => {
         ready={!isLibraryLoading && !!ownFilters}
         tabState={tabState}
         itemsGrid={itemsGrid}
+        retryLoad={retryLoad}
         filters={{
           genres: [selectedGenres, setGenres],
           years: [selectedYears, setYears],
@@ -1125,6 +1145,8 @@ const LibraryPage = () => {
           <View className='flex flex-col items-center justify-center h-full'>
             {itemsGrid.isLoading ? (
               <Loader />
+            ) : retryLoad ? (
+              <LoadError onRetry={retryLoad} />
             ) : (
               <Text className='font-bold text-xl text-neutral-500'>
                 {t("library.no_results")}

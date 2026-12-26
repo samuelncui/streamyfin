@@ -43,6 +43,7 @@ const useItemCount = ({ request, options }: GridSource) => {
                 0,
               )
             : undefined,
+        isLoading: counts.some(({ isLoading }) => isLoading),
         isSettled: counts.every(
           ({ isSuccess, isFetching }) => isSuccess && !isFetching,
         ),
@@ -258,8 +259,12 @@ export const useItemsGrid = ({
 
   return {
     shown,
-    /** Nothing to show yet: not the same as a list without items. */
-    isLoading: !shown && below.isLoading,
+    /**
+     * Nothing to show yet: not the same as a list without items. When nothing
+     * is shown and this is false, the list could not be loaded, or waits for
+     * the network, which React Query does not call a failure.
+     */
+    isLoading: !shown && (below.isLoading || jumpedTo.isLoading),
     /** A letter was tapped, and the grid still shows what it leaves. */
     isJumping: !!shown && shown.serial !== serial && failedAt === 0,
     /** A page is on its way, also one asked for again after it failed. */

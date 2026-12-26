@@ -15,6 +15,7 @@ import { getItemNavigation } from "@/components/common/TouchableItemRouter";
 import { TVFilterButton } from "@/components/tv";
 import { packTVRows } from "@/components/tv/packTVRows";
 import { TVGridRetry } from "@/components/tv/TVGridRetry";
+import { TVLoadError } from "@/components/tv/TVLoadError";
 import { TVPosterCard } from "@/components/tv/TVPosterCard";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
 import { getTVContentTop, TVPadding } from "@/constants/TVSizes";
@@ -60,6 +61,8 @@ type TVCollectionContentProps = {
   resultKey: string;
   pagination: TVGridPagination;
   isLoading: boolean;
+  /** Set when the collection or its first page is missing. */
+  retryLoad?: () => void;
   loader?: React.ReactElement | null;
 };
 
@@ -70,6 +73,7 @@ export function TVCollectionContent({
   resultKey,
   pagination,
   isLoading,
+  retryLoad,
   loader = null,
 }: TVCollectionContentProps) {
   const { t } = useTranslation();
@@ -314,7 +318,12 @@ export function TVCollectionContent({
     setMatchAll([]);
   }, [setSelectedGenres, setSelectedYears, setSelectedTags, setMatchAll]);
 
-  if (!collection) return isLoading ? loader : null;
+  if (!collection) {
+    if (isLoading) return loader;
+    return retryLoad ? (
+      <TVLoadError onRetry={retryLoad} hasTVPreferredFocus />
+    ) : null;
+  }
 
   const filters = (
     <View
@@ -406,6 +415,8 @@ export function TVCollectionContent({
           <View className='flex-1 items-center justify-center'>
             {isLoading ? (
               loader
+            ) : retryLoad ? (
+              <TVLoadError onRetry={retryLoad} />
             ) : (
               <Text
                 className='font-bold text-neutral-500'

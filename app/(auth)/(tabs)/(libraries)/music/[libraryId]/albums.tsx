@@ -5,6 +5,7 @@ import { useAtom } from "jotai";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshControl, View } from "react-native";
+import { LoadError } from "@/components/common/LoadError";
 import { Text } from "@/components/common/Text";
 import { Loader } from "@/components/Loader";
 import { MusicAlbumRowCard } from "@/components/music/MusicAlbumRowCard";
@@ -72,6 +73,9 @@ export default function AlbumsScreen() {
       </View>
     );
   }
+
+  // Covered by components/common/LoadError.test.tsx.
+  if (!data) return <LoadError onRetry={refetch} />;
 
   if (albums.length === 0) {
     return (

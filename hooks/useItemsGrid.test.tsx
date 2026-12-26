@@ -224,6 +224,26 @@ test("stays as it is when the place of a letter cannot be told", async () => {
   expectInPlace(grid, crimes);
 });
 
+// The list itself can be there first, and is not one that failed to load.
+test("is loading until the place of a letter picked first is known", async () => {
+  const server = makeItemsServer(movies);
+  const release = server.hold(
+    (params) =>
+      params.has("nameLessThan") && params.getAll("genres").length > 1,
+  );
+  const grid = await renderGrid(server, {
+    ...both,
+    jump: { letter: "N", serial: 1 },
+  });
+  await waitFor(() => expect(grid.client.isFetching()).toBe(1));
+  expect(grid.result.current.shown).toBeNull();
+  expect(grid.result.current.isLoading).toBe(true);
+
+  await act(async () => release());
+  await waitFor(() => expect(grid.places()[130]).toBe("N00"));
+  expect(grid.result.current.isLoading).toBe(false);
+});
+
 test("misses nothing when only a refresh of the counts failed", async () => {
   const server = makeItemsServer(movies);
   const grid = await renderGrid(server, { jump: { letter: "N", serial: 1 } });
