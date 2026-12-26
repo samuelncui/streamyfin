@@ -189,7 +189,7 @@
         "./plugins/withGitPod.ts",
         {
           "podName": "MPVKit",
-          "podspecUrl": "https://raw.githubusercontent.com/streamyfin/MPVKit/1.1.1-av1/MPVKit.podspec"
+          "podspecUrl": "https://github.com/samuelncui/MPVKit/releases/download/1.1.1-av1-all1224/MPVKit.podspec"
         }
       ]
     ],
