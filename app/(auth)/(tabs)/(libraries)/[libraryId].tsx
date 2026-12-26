@@ -531,10 +531,7 @@ const LibraryPage = () => {
   // transparent and the system insets the list under it, React Native clamps
   // a scroll to offset 0, which is behind the header, and a list that has just
   // mounted has no inset yet to aim at.
-  const filterSignature = [
-    activeTab,
-    ...filterKey.map((values) => values.join(",")),
-  ].join("|");
+  const filterSignature = JSON.stringify([activeTab, ...filterKey]);
 
   // The alphabet picker. A letter is a place in the list the tab and the
   // filters describe, so it is remembered with their signature and only

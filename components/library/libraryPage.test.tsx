@@ -851,6 +851,28 @@ test.each(NAMES_OF_CARDS)(
   },
 );
 
+// Joined with commas, the two selections read the same.
+test("drops a genre's titles for two genres that spell its name", async () => {
+  stubReactNative({ OS: "android", isTV: true });
+  createStore().set(genrePreferenceAtom, {
+    [LIBRARY_ID]: ["Action,Adventure"],
+  });
+  const { api, store } = await renderLibrary(LIBRARY_ID, shows(1));
+  await screen.findByText("Show 1");
+
+  api.mock.resetHistory();
+  api.mock.onGet(/\/Items\?/).reply(500);
+  await act(async () => store.set(genreFilterAtom, ["Action", "Adventure"]));
+
+  await waitFor(() =>
+    expect(itemRequests(api).at(-1)?.getAll("genres")).toEqual([
+      "Action",
+      "Adventure",
+    ]),
+  );
+  expect(screen.queryByText("Show 1")).toBeNull();
+});
+
 // The page puts back what is saved each time it regains the focus.
 test("forgets what a TV library is filtered by with the card for all", async () => {
   stubReactNative({ OS: "android", isTV: true });
