@@ -217,7 +217,9 @@ test("stays as it is when the place of a letter cannot be told", async () => {
 
   recover();
   await act(async () => grid.result.current.retry());
-  await waitFor(() => expect(grid.places()[130]).toBe("N00"));
+  // The list held the letter's place before: only the jump tells them apart.
+  await waitFor(() => expect(grid.result.current.shown?.serial).toBe(1));
+  expect(grid.places()[130]).toBe("N00");
   expect(grid.result.current.failedAt).toBe(0);
   expectInPlace(grid, crimes);
 });
