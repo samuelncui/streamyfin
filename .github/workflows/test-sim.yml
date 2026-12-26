@@ -1,0 +1,41 @@
+name: Test simulator app
+
+# Only on a test branch of a fork: an iPhone simulator app of this branch.
+on:
+  push:
+    branches: ["test/list-load-error"]
+
+permissions:
+  contents: read
+
+env:
+  EXPO_PUBLIC_GIT_BRANCH: ${{ github.ref_name }}
+  EXPO_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+  EXPO_PUBLIC_GIT_RUN_NUMBER: ${{ github.run_number }}
+
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-ccache
+        with:
+          key: ios-phone-simulator
+      - run: bun run prebuild
+      - env:
+          EXPO_TV: 0
+        run: bun scripts/ios/build-ios.ts --production --simulator --no-timeout
+      - run: ditto -c -k --keepParent "$(find build -maxdepth 2 -name '*.app' | head -1)" streamyfin-simulator.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: streamyfin-simulator
+          path: streamyfin-simulator.zip
+          retention-days: 7
+          if-no-files-found: error
