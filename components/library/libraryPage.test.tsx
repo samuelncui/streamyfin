@@ -3,8 +3,10 @@
 // route. The TV list and toolbar render through the native component doubles.
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import {
+  onlineManager,
   QueryCache,
   QueryClient,
+  type QueryClientConfig,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import {
@@ -66,6 +68,8 @@ afterEach(() => {
   mockFocused = true;
   mockVersion = undefined;
   filterAnswer = ALL_FILTERS;
+  down.clear();
+  onlineManager.setOnline(true);
   storage.remove("sortByPreference");
   storage.remove("sortOrderPreference");
   jest.restoreAllMocks();
@@ -258,6 +262,9 @@ const ALL_FILTERS = { Genres: ["Drama"], Years: [2021], Tags: ["Family"] };
 // What `/Items/Filters` answers; a promise that never settles is still loading.
 let filterAnswer: object | Promise<never> = ALL_FILTERS;
 
+// The requests the server answers with a 500.
+const down = new Set<"library" | "items">();
+
 const libraryServer = (
   items: { Id: string; Name: string }[] = [],
   pageSize = 36,
@@ -267,17 +274,20 @@ const libraryServer = (
   api.mock
     .onGet(/\/Items\/Filters2?\?/)
     .reply(async () => [200, await filterAnswer]);
-  api.mock.onGet(new RegExp(`/Items/${LIBRARY_ID}\\?`)).reply(200, {
-    Id: LIBRARY_ID,
-    Name: "Films",
-    ...library,
-  });
+  api.mock
+    .onGet(new RegExp(`/Items/${LIBRARY_ID}\\?`))
+    .reply(() =>
+      down.has("library")
+        ? [500]
+        : [200, { Id: LIBRARY_ID, Name: "Films", ...library }],
+    );
   api.mock.onGet(/\/Items\/[^/?]+\?/).reply(400, VALIDATION_PROBLEM);
   api.mock
     .onGet(/\/Playlists\/[^/]+\/Items/)
     .reply(() => [200, { Items: playlistEntries }]);
   api.mock.onDelete(/\/Playlists\/[^/]+\/Items/).reply(204);
   api.mock.onGet(/\/Items\?/).reply(({ url }) => {
+    if (down.has("items")) return [500];
     const params = new URL(url!).searchParams;
     const start = Number(params.get("startIndex"));
     const limit = Math.min(Number(params.get("limit")), pageSize);
@@ -297,6 +307,7 @@ const renderLibrary = async (
   items: { Id: string; Name: string }[] = [],
   pageSize?: number,
   library?: LibraryKind,
+  queries?: NonNullable<QueryClientConfig["defaultOptions"]>["queries"],
 ) => {
   mockParams.current = { libraryId };
   const api = libraryServer(items, pageSize, library);
@@ -305,7 +316,11 @@ const renderLibrary = async (
   const client = new QueryClient({
     queryCache: new QueryCache({ onError: (error) => errors.push(error) }),
     defaultOptions: {
-      queries: { gcTime: Number.POSITIVE_INFINITY, retry: false },
+      queries: {
+        gcTime: Number.POSITIVE_INFINITY,
+        retry: false,
+        ...queries,
+      },
       mutations: { gcTime: Number.POSITIVE_INFINITY },
     },
   });
@@ -386,6 +401,54 @@ describe.each([
     await renderLibrary("notification.click");
 
     expect(screen.getByText("not_found.title")).toBeTruthy();
+  });
+
+  test.each(["items", "library"] as const)(
+    "says the list could not be loaded when the %s request fails, and Retry loads it",
+    async (request) => {
+      down.add(request);
+      await renderLibrary(LIBRARY_ID, shows(1));
+
+      expect(
+        await screen.findByText("common.something_went_wrong"),
+      ).toBeTruthy();
+      expect(screen.queryByText("library.no_results")).toBeNull();
+
+      down.clear();
+      await fireEvent.press(screen.getByText("home.retry"));
+
+      // The phone's stand-in list shows the title at its top only.
+      expect(await screen.findByText("Show 1")).toBeTruthy();
+      expect(screen.queryByText("common.something_went_wrong")).toBeNull();
+    },
+  );
+
+  // Offline, React Query pauses the retries: the query never turns failed.
+  test("does not call a list empty while its retries are paused", async () => {
+    down.add("items");
+    onlineManager.setOnline(false);
+    const { client } = await renderLibrary(
+      LIBRARY_ID,
+      shows(1),
+      undefined,
+      undefined,
+      { networkMode: "offlineFirst", retry: 1, retryDelay: 0 },
+    );
+
+    await waitFor(() =>
+      expect(
+        client.getQueryCache().findAll({ fetchStatus: "paused" }),
+      ).not.toHaveLength(0),
+    );
+    expect(screen.queryByText("library.no_results")).toBeNull();
+    expect(screen.getByText("common.something_went_wrong")).toBeTruthy();
+  });
+
+  test("says a library with nothing in it has no results", async () => {
+    await renderLibrary(LIBRARY_ID);
+
+    expect(await screen.findByText("library.no_results")).toBeTruthy();
+    expect(screen.queryByText("common.something_went_wrong")).toBeNull();
   });
 
   test("still asks for a library named by its id", async () => {

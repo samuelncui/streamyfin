@@ -34,6 +34,7 @@ import {
   HeaderButtonGroup,
 } from "@/components/common/HeaderButton";
 import { HeaderIcon } from "@/components/common/HeaderIcon";
+import { LoadError } from "@/components/common/LoadError";
 import { Text } from "@/components/common/Text";
 import { FilterButton } from "@/components/filters/FilterButton";
 import { OfficialRatingsFilterButton } from "@/components/filters/OfficialRatingsFilterButton";
@@ -408,7 +409,11 @@ const LibraryPage = () => {
 
   const nrOfCols = posterGridColumns(windowWidth);
 
-  const { data: library, isLoading: isLibraryLoading } = useQuery({
+  const {
+    data: library,
+    isLoading: isLibraryLoading,
+    refetch: refetchLibrary,
+  } = useQuery({
     queryKey: ["library", libraryId],
     queryFn: async () => {
       if (!api) return null;
@@ -686,6 +691,12 @@ const LibraryPage = () => {
   });
   const { data, fetchNextPage, hasNextPage, isLoading, isPlaceholderData } =
     pagination;
+  // Set when nothing was ever loaded and nothing is loading. Without the library
+  // the item query is disabled, so it is the library that has to be asked again.
+  const retryLoad =
+    !data && !isLoading
+      ? () => void (library ? pagination.refetch() : refetchLibrary())
+      : undefined;
 
   // The jump whose titles the phone list holds: the one being left, until the
   // new ones land. A list that started over any sooner would do so on the old
@@ -1044,6 +1055,7 @@ const LibraryPage = () => {
         tabState={tabState}
         flatData={flatData}
         pagination={pagination}
+        retryLoad={retryLoad}
         resultKey={JSON.stringify([...itemsQueryKey, jump?.serial ?? 0])}
         filters={{
           genres: [selectedGenres, setGenres],
@@ -1083,6 +1095,8 @@ const LibraryPage = () => {
           <View className='flex flex-col items-center justify-center h-full'>
             {isLoading ? (
               <Loader />
+            ) : retryLoad ? (
+              <LoadError onRetry={retryLoad} />
             ) : (
               <Text className='font-bold text-xl text-neutral-500'>
                 {t("library.no_results")}

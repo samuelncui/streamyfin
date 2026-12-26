@@ -4,6 +4,7 @@ import { ScrollView, View } from "react-native";
 import { Text } from "@/components/common/Text";
 import { getItemNavigation } from "@/components/common/TouchableItemRouter";
 import { Loader } from "@/components/Loader";
+import { TVLoadError } from "@/components/tv/TVLoadError";
 import { TVPosterCard } from "@/components/tv/TVPosterCard";
 import {
   getTVContentTop,
@@ -32,7 +33,8 @@ export const TVStudioPage: React.FC<{ studioId: string }> = ({ studioId }) => {
   const typography = useScaledTVTypography();
   const router = useRouter();
   const { showItemActions } = useTVItemActionModal();
-  const { studio, items, isLoading, loadMore } = useStudioItems(studioId);
+  const { studio, items, isLoading, loadMore, retryLoad } =
+    useStudioItems(studioId);
 
   // The next page is asked for as the grid is scrolled, and a page that does
   // not fill the screen cannot be: at the smallest poster size one page of
@@ -80,6 +82,8 @@ export const TVStudioPage: React.FC<{ studioId: string }> = ({ studioId }) => {
       </Text>
       {isLoading ? (
         <Loader />
+      ) : retryLoad ? (
+        <TVLoadError onRetry={retryLoad} />
       ) : items.length === 0 ? (
         <Text
           style={{

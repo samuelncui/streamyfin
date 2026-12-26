@@ -2,7 +2,11 @@
 // app/(auth)/(tabs)/(libraries)/music/[libraryId]/songs.tsx, and a folder. It
 // lives here because Expo Router turns every file under app/ into a route.
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -110,6 +114,44 @@ const songs = Array.from({ length: TOTAL }, (_, index) => ({
 }));
 
 beforeEach(() => jest.clearAllMocks());
+afterEach(() => onlineManager.setOnline(true));
+
+// Offline, React Query pauses the retries: the query never turns failed.
+test("does not call the Songs tab empty while its retries are paused", async () => {
+  const api = makeApi();
+  api.mock.onGet(/includeItemTypes=Audio/).reply(500);
+  const store = createStore();
+  store.set(apiAtom, api as never);
+  store.set(userAtom, { Id: "user-1" });
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        gcTime: Number.POSITIVE_INFINITY,
+        networkMode: "offlineFirst",
+        retry: 1,
+        retryDelay: 0,
+      },
+    },
+  });
+  onlineManager.setOnline(false);
+  await render(
+    <QueryClientProvider client={client}>
+      <JotaiProvider store={store}>
+        <MusicLibraryIdContext value='library-1'>
+          <SongsScreen />
+        </MusicLibraryIdContext>
+      </JotaiProvider>
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() =>
+    expect(
+      client.getQueryCache().findAll({ fetchStatus: "paused" }),
+    ).toHaveLength(1),
+  );
+  expect(screen.queryByText("music.no_songs")).toBeNull();
+  expect(screen.getByText("common.something_went_wrong")).toBeTruthy();
+});
 
 describe.each([
   [

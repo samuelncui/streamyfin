@@ -18,17 +18,25 @@ jest.mock("react-native-safe-area-context", () => ({
   }),
 }));
 
+// Set when the first page could not be loaded.
+let mockRetryLoad: (() => void) | undefined;
+
 jest.mock("@/hooks/useStudioItems", () => ({
   useStudioItems: () => ({
     studio: { Name: "Ghibli" },
-    items: [{ Id: "a", Name: "a" }],
+    items: mockRetryLoad ? [] : [{ Id: "a", Name: "a" }],
     isLoading: false,
     loadMore: mockLoadMore,
+    retryLoad: mockRetryLoad,
   }),
 }));
 // The poster is not what is under test, and it reaches for native modules.
 jest.mock("@/components/tv/TVPosterCard", () => ({
   TVPosterCard: () => null,
+}));
+// The real button reaches for the session and its native modules.
+jest.mock("@/components/tv/TVButton", () => ({
+  TVButton: jest.requireActual("react-native").Pressable,
 }));
 jest.mock("@/components/common/TouchableItemRouter", () => ({
   getItemNavigation: () => "/",
@@ -65,6 +73,7 @@ describe("TVStudioPage", () => {
   beforeEach(() => {
     stubReactNative();
     mockTopInset = 0;
+    mockRetryLoad = undefined;
   });
 
   test.each([60, 157])(
@@ -96,6 +105,18 @@ describe("TVStudioPage", () => {
     expect(
       screen.getByTestId("studio-grid").props.contentContainerStyle,
     ).toMatchObject({ paddingTop: 117 });
+  });
+
+  test("says the titles could not be loaded and offers a retry", async () => {
+    mockRetryLoad = jest.fn();
+    await render(<TVStudioPage studioId='studio-1' />, {
+      wrapper: UnderNativeTabs,
+    });
+
+    expect(screen.getByText("common.something_went_wrong")).toBeTruthy();
+    expect(screen.queryByText("search.no_results")).toBeNull();
+    await fireEvent.press(screen.getByText("home.retry"));
+    expect(mockRetryLoad).toHaveBeenCalledTimes(1);
   });
 
   // The next page is asked for on scroll, and a grid no taller than the

@@ -56,12 +56,13 @@ jest.mock("@shopify/flash-list", () => ({
       data,
       renderItem,
       ListHeaderComponent: Header,
+      ListEmptyComponent: Empty,
     }: FlashListProps<CardData>) => (
       <>
         {typeof Header === "function" ? <Header /> : Header}
         {data?.length
           ? renderItem?.({ item: data[0], index: 0, target: "Cell" })
-          : null}
+          : (Empty as React.ReactNode)}
       </>
     ),
   ),
@@ -120,7 +121,11 @@ jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 60, bottom: 60, left: 0, right: 0 }),
 }));
 
+// The requests the server answers with a 500.
+const down = new Set<"collection" | "items">();
+
 afterEach(() => {
+  down.clear();
   mockWindowWidth = 1552;
   mockLanguage = SPEC_LANGUAGE;
 });
@@ -142,17 +147,20 @@ const renderPage = async (api: ReturnType<typeof makeApi>) => {
 
 const collectionServer = (total: number, pageSize?: number) => {
   const api = makeApi();
-  api.mock.onGet(/\/Items\/collection-1/).reply(200, {
-    Id: "collection-1",
-    Name: "The Collection",
-    Type: "BoxSet",
-  });
+  api.mock
+    .onGet(/\/Items\/collection-1/)
+    .reply(() =>
+      down.has("collection")
+        ? [500]
+        : [200, { Id: "collection-1", Name: "The Collection", Type: "BoxSet" }],
+    );
   api.mock.onGet(/\/Items\/Filters/).reply(200, {
     Genres: ["Drama"],
     Years: [2021],
     Tags: ["Family"],
   });
   api.mock.onGet(/\/Items\?/).reply(({ url }) => {
+    if (down.has("items")) return [500];
     const params = new URL(url!).searchParams;
     const offset = Number(params.get("startIndex"));
     const limit = pageSize ?? Number(params.get("limit"));
@@ -566,3 +574,26 @@ test("sorts the cached TV genres again in a new app language", async () => {
   expect(offeredGenres()).toEqual(["Drama", "Zorro", "Äventyr"]);
   expect(filterRequests()).toBe(requests);
 });
+
+test.each([
+  ["phone", "items", false],
+  ["phone", "collection", false],
+  ["TV", "items", true],
+  ["TV", "collection", true],
+] as const)(
+  "says on %s that the %s request failed, and Retry loads the list",
+  async (_, request, isTV) => {
+    stubReactNative({ OS: "ios", isTV });
+    down.add(request);
+    await renderCollection(1);
+
+    expect(await screen.findByText("common.something_went_wrong")).toBeTruthy();
+    expect(screen.queryByText("search.no_results")).toBeNull();
+
+    down.clear();
+    await fireEvent.press(screen.getByText("home.retry"));
+
+    expect(await screen.findByText("Movie 1")).toBeTruthy();
+    expect(screen.queryByText("common.something_went_wrong")).toBeNull();
+  },
+);
