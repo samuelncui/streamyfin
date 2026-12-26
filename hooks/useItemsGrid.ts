@@ -262,6 +262,8 @@ export const useItemsGrid = ({
     isLoading: !shown && below.isLoading,
     /** A letter was tapped, and the grid still shows what it leaves. */
     isJumping: !!shown && shown.serial !== serial && failedAt === 0,
+    /** A page is on its way, also one asked for again after it failed. */
+    isReading,
     /**
      * When something the grid is missing failed last, or 0. Scrolling asks for
      * it again, as `retry` does.

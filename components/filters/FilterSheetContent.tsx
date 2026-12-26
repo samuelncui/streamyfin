@@ -13,16 +13,20 @@ import { selectedFirst } from "@/utils/selectedFirst";
 interface Props<T> {
   title: string;
   data: T[];
-  initialValues: T[];
+  /**
+   * A function is read when the list opens rather than when it is asked for:
+   * the same list, still closing by then, applies its choice in between.
+   */
+  initialValues: T[] | (() => T[]);
   /** `matchAll` comes along where the list offers it. */
   set: (value: T[], matchAll?: boolean) => void;
   renderItemLabel: (item: T) => string;
   multiple?: boolean;
   /**
    * Whether an entry of the grid must match every value picked, not just one.
-   * Undefined for a list that has no such choice.
+   * Undefined for a list that has no such choice. A function as above.
    */
-  matchAll?: boolean;
+  matchAll?: boolean | (() => boolean | undefined);
   /** The values as they are picked while they must all match, to prepare for. */
   onMatchAllDraft?: (value: T[]) => void;
   onClose: () => void;
@@ -245,6 +249,7 @@ export const FilterSheetContent = <T,>({
 
   const [values, setValues] = useState<T[]>(initialValues);
   const [matchAll, setMatchAll] = useState(initialMatchAll);
+  const [openedWith] = useState({ values, matchAll });
   const [search, setSearch] = useState("");
   const isSelected = useMemo(() => entryIn(values), [values]);
   // The first render's order and groups, kept while the list is open: what was
@@ -262,9 +267,9 @@ export const FilterSheetContent = <T,>({
       pending.current = null;
       if (!next) return;
       const unchanged =
-        next.matchAll === initialMatchAll &&
-        next.values.length === initialValues.length &&
-        next.values.every(entryIn(initialValues));
+        next.matchAll === openedWith.matchAll &&
+        next.values.length === openedWith.values.length &&
+        next.values.every(entryIn(openedWith.values));
       if (unchanged) return;
       if (next.matchAll === undefined) set(next.values);
       else set(next.values, next.matchAll);

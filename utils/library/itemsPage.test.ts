@@ -306,27 +306,55 @@ describe("a list whose picks must all match", () => {
     ["an accent in two characters", "Comédie", "Come\u0301die"],
     ["a letter with a stroke", "Smørrebrød", "Smorrebrod"],
     ["punctuation", "Sci-Fi", "Sci Fi"],
-  ])("compares names as the server does, ignoring %s", async (_, pick, own) => {
-    const server = makeItemsServer(
-      movies(3, () => ({ Genres: ["Drama", own] })),
-    );
-    // The pick is left to the app: the server is asked for the rarer one.
-    client.setQueryData(
-      pickCountQuery(
-        { api: server.api, request: gridRequest(filter()) },
-        "genres",
-        pick,
-      ).queryKey,
-      9,
-    );
+  ])(
+    "compares names as Jellyfin 12 does, ignoring %s",
+    async (_, pick, own) => {
+      const server = makeItemsServer(
+        movies(3, () => ({ Genres: ["Drama", own] })),
+      );
+      // The pick is left to the app: the server is asked for the rarer one.
+      client.setQueryData(
+        pickCountQuery(
+          { api: server.api, request: gridRequest(filter()) },
+          "genres",
+          pick,
+        ).queryKey,
+        9,
+      );
+
+      const page = await readPage(
+        server,
+        gridRequest(
+          matchingAll({ genres: ["Drama", pick], serverVersion: "12.4.0" }),
+        ),
+      );
+
+      expect(server.lists()[0].params.getAll("genres")).toEqual(["Drama"]);
+      expect(ids(page)).toEqual(["movie-0", "movie-1", "movie-2"]);
+    },
+  );
+
+  // Read on 10.11.11: the genre "Science-Fiction" had 58 items, "Science
+  // Fiction" none, and an accent more or another case made no difference.
+  test.each([
+    ["10.11.11", ["movie-0", "movie-1"]],
+    ["12.4.0", ["movie-0", "movie-1", "movie-2"]],
+  ])("tells Sci-Fi from Sci Fi as Jellyfin %s does", async (version, found) => {
+    const spellings = ["Sci-Fi", "sci-fí", "Sci Fi"];
+    const server = makeItemsServer([
+      ...movies(3, (index) => ({ Genres: ["Drama", spellings[index]] })),
+      ...movies(9, (index) => ({ Id: `other-${index}`, Genres: ["Sci-Fi"] })),
+    ]);
 
     const page = await readPage(
       server,
-      gridRequest(matchingAll({ genres: ["Drama", pick] })),
+      gridRequest(
+        matchingAll({ genres: ["Drama", "Sci-Fi"], serverVersion: version }),
+      ),
     );
 
     expect(server.lists()[0].params.getAll("genres")).toEqual(["Drama"]);
-    expect(ids(page)).toEqual(["movie-0", "movie-1", "movie-2"]);
+    expect(ids(page)).toEqual(found);
   });
 
   test("tells names in another script apart", async () => {
@@ -344,6 +372,27 @@ describe("a list whose picks must all match", () => {
     expect(ids(...pages)).toEqual(["movie-0"]);
   });
 
+  test("tells names made of symbols apart", async () => {
+    const server = makeItemsServer(
+      movies(2, (index) => ({ Tags: ["Family", index === 0 ? "⭐" : "🎄"] })),
+    );
+    client.setQueryData(
+      pickCountQuery(
+        { api: server.api, request: gridRequest(filter()) },
+        "tags",
+        "⭐",
+      ).queryKey,
+      9,
+    );
+
+    const page = await readPage(
+      server,
+      gridRequest(matchingAll({ tags: ["Family", "⭐"] })),
+    );
+
+    expect(ids(page)).toEqual(["movie-0"]);
+  });
+
   test("shows nothing at once when a pick has no items", async () => {
     const server = makeItemsServer(
       movies(500, () => ({ Genres: ["Drama", "Crime"] })),
@@ -356,6 +405,18 @@ describe("a list whose picks must all match", () => {
 
     expect(page).toEqual({ Items: [] });
     expect(server.lists()).toHaveLength(0);
+  });
+
+  // The counts carry filters like Favorites, which change behind their back.
+  test("asks again for a count that was zero", async () => {
+    const library = movies(3, () => ({ Genres: ["Drama"] }));
+    const server = makeItemsServer(library);
+    const request = gridRequest(matchingAll({ genres: ["Drama", "Crime"] }));
+    expect(ids(await readPage(server, request))).toEqual([]);
+
+    library[1].Genres = ["Drama", "Crime"];
+
+    expect(ids(await readPage(server, request))).toEqual(["movie-1"]);
   });
 
   test("reads on past pages with no match, and shows the first one it finds", async () => {
@@ -411,15 +472,47 @@ describe("a list whose picks must all match", () => {
     expect(new Set(ids(first, second)).size).toBe(400);
   });
 
+  // React Query keeps every page's cursor for as long as it keeps the list.
+  test("keeps no items it dropped once a page was used or given up", async () => {
+    const server = makeItemsServer(
+      movies(1000, (index) => ({
+        Genres: index % 100 === 0 ? ["Drama", "Crime"] : ["Crime"],
+      })),
+    );
+    const request = gridRequest(matchingAll({ genres: ["Drama", "Crime"] }));
+    client.setQueryData(
+      pickCountQuery({ api: server.api, request }, "genres", "Drama").queryKey,
+      9999,
+    );
+
+    const first = await readPage(server, request);
+    const second = await readPage(server, request, first);
+    second.next?.ahead?.cancel();
+
+    expect(await first.next?.ahead?.take()).toBeUndefined();
+    expect(await second.next?.ahead?.take()).toBeUndefined();
+    // A page nobody holds any more is asked for again.
+    expect(ids(await readPage(server, request, second))).toEqual([
+      "movie-400",
+      "movie-500",
+    ]);
+  });
+
   test("asks again for the page ahead when it failed", async () => {
     const library = movies(300, () => ({ Genres: ["Drama", "Crime"] }));
     const server = makeItemsServer(library);
     const request = gridRequest(matchingAll({ genres: ["Drama", "Crime"] }));
-    server.api.mock.onGet(/startIndex=200/).replyOnce(503);
+    const isSecondPage = (params: URLSearchParams) =>
+      params.get("startIndex") === "200";
+    server.failOnce(isSecondPage);
 
     const pages = await readList(server, request);
 
     expect(ids(...pages)).toEqual(idsOf(library, () => true));
+    // The one that failed, and the one asked for in its place.
+    expect(
+      server.lists().filter(({ params }) => isSecondPage(params)),
+    ).toHaveLength(2);
   });
 
   test("lists every match once when a page comes back short", async () => {
@@ -635,6 +728,41 @@ describe("the play queue", () => {
       .lists()
       .filter(({ params }) => params.get("startIndex") === "200");
     expect(ahead.every(({ aborted }) => aborted)).toBe(true);
+  });
+
+  // An item added before the place read so far moves one already read onto the
+  // next page, and the player finds its place in the queue by id.
+  test("queues an item once when the list moves during the scan", async () => {
+    // Sparse enough that the queue needs a second page, with a match at the end
+    // of the first one: every odd movie is a Drama, one in eight a match.
+    const changing = movies(1000, (index) => ({
+      Genres: [
+        ...(index % 2 === 1 ? ["Drama"] : []),
+        ...(index % 2 === 0 || index % 8 === 7 ? ["Crime"] : []),
+      ],
+    }));
+    const [added] = movies(1, () => ({
+      Id: "movie-added",
+      Genres: ["Drama", "Crime"],
+    }));
+    const first = idsOf(changing, (_, index) => index % 8 === 7).slice(
+      0,
+      PLAY_QUEUE_MAX_ITEMS,
+    );
+    const server = makeItemsServer(changing);
+    const release = server.hold(
+      (params) => Number(params.get("startIndex")) > 0,
+    );
+
+    const pending = readQueue(server, {
+      shuffle: false,
+      of: matchingAll({ genres: ["Drama", "Crime"] }),
+    });
+    await settle();
+    changing.unshift(added);
+    release();
+
+    expect((await pending).map((item) => item.Id)).toEqual(first);
   });
 
   test("is empty when nothing has every pick", async () => {

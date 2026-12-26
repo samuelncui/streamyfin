@@ -8,9 +8,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react-native";
+import type { ComponentProps, ReactElement } from "react";
 import CollectionsPage from "@/app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/collections/[collectionId]";
 import type { CardData } from "@/components/cards/CardData";
 import { TVCollectionContent } from "@/components/collections/TVCollectionContent";
+import type { GridRetry } from "@/components/library/GridRetry";
 import { TVOS_TAB_BAR_TOP_INSET } from "@/constants/Values";
 import { useQueryFilterOptions } from "@/hooks/useQueryFilterOptions";
 import { useTVItemActionModal } from "@/hooks/useTVItemActionModal";
@@ -75,6 +77,7 @@ jest.mock("@/components/common/ItemActionSheetHost", () => ({
   ItemActionSheetHost: () => null,
 }));
 let mockWindowWidth = 1552;
+let mockVersion: string | undefined;
 jest.mock("react-native/Libraries/Utilities/useWindowDimensions", () => ({
   __esModule: true,
   default: () => ({
@@ -116,7 +119,7 @@ jest.mock("@/hooks/useTVOptionModal", () => ({
   useTVOptionModal: jest.fn(() => ({ showOptions: mockShowOptions })),
 }));
 jest.mock("@/hooks/useServerVersion", () => ({
-  useServerVersion: () => undefined,
+  useServerVersion: () => mockVersion,
 }));
 jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 60, bottom: 60, left: 0, right: 0 }),
@@ -124,6 +127,7 @@ jest.mock("react-native-safe-area-context", () => ({
 
 afterEach(() => {
   mockWindowWidth = 1552;
+  mockVersion = undefined;
   mockLanguage = SPEC_LANGUAGE;
 });
 
@@ -382,6 +386,35 @@ test("keeps paging when three pages fit the same unscrollable row", async () => 
   expect(last.parent?.parent).toBe(first.parent?.parent);
 });
 
+test.each([
+  ["10.11.11", false],
+  ["12.4.0", true],
+])(
+  "on Jellyfin %s, Sci-Fi finds what says Sci Fi: %s",
+  async (version, found) => {
+    stubReactNative({ OS: "ios", isTV: true });
+    mockVersion = version;
+    const spellings = ["Sci-Fi", "Sci Fi"];
+    const server = makeItemsServer(
+      movies(2, (index) => ({ Genres: ["Drama", spellings[index]] })),
+    );
+    const store = await renderPage(server.api);
+    await screen.findByText("Movie 1");
+    await act(async () => {
+      store.set(genreFilterAtom, ["Drama", "Sci-Fi"]);
+      store.set(matchAllAtom, ["genres"]);
+    });
+
+    await waitFor(() =>
+      expect(server.lists().at(-1)?.params.getAll("fields")).toContain(
+        "Genres",
+      ),
+    );
+    expect(await screen.findByText("Movie 0")).toBeTruthy();
+    expect(!!screen.queryByText("Movie 1")).toBe(found);
+  },
+);
+
 test("matches all the tags of a phone list that says so", async () => {
   mockWindowWidth = 430;
   stubReactNative({ OS: "ios", isTV: false });
@@ -397,7 +430,7 @@ test("matches all the tags of a phone list that says so", async () => {
   await renderPage(server.api, (store) => store.set(matchAllAtom, ["tags"]));
   await fireEvent.press(await screen.findByText("library.filters.tags"));
   const list = mockShowModal.mock.lastCall?.[0].props;
-  expect(list.matchAll).toBe(false);
+  expect(list.matchAll()).toBe(false);
 
   await act(async () => list.onMatchAllDraft(["Family", "Space"]));
   await waitFor(() => expect(server.counts()).toHaveLength(2));
@@ -411,6 +444,74 @@ test("matches all the tags of a phone list that says so", async () => {
     ).toEqual(["item-0", "item-6"]),
   );
   expect(server.counts()).toHaveLength(2);
+});
+
+// Looking for the first match can take seconds, and changing the picks is the
+// way out.
+test("keeps the filters of a phone collection while it looks for a match", async () => {
+  mockWindowWidth = 430;
+  stubReactNative({ OS: "ios", isTV: false });
+  const server = makeItemsServer(
+    movies(4, (index) => ({ Genres: index ? ["Drama"] : ["Drama", "Crime"] })),
+  );
+  const store = await renderPage(server.api);
+  await screen.findByText("Movie 0");
+  const release = server.hold();
+  await act(async () => {
+    store.set(genreFilterAtom, ["Drama", "Crime"]);
+    store.set(matchAllAtom, ["genres"]);
+  });
+
+  expect(screen.queryByText("Movie 0")).toBeNull();
+  expect(screen.getByText("library.filters.genres")).toBeTruthy();
+
+  await act(async () => release());
+  expect(await screen.findByText("Movie 0")).toBeTruthy();
+});
+
+// One match does not fill the screen, so no scroll can ask again.
+test("offers a phone grid's next page again when it failed", async () => {
+  mockWindowWidth = 430;
+  stubReactNative({ OS: "ios", isTV: false });
+  const library = movies(19, () => ({}));
+  const api = makeApi();
+  let isDown = true;
+  const held: (() => void)[] = [];
+  api.mock.onGet(/\/Items\?/).reply(async ({ url }) => {
+    const start = Number(new URL(url!).searchParams.get("startIndex"));
+    if (!isDown) await new Promise<void>((resolve) => held.push(resolve));
+    return start > 0 && isDown
+      ? [502]
+      : [
+          200,
+          {
+            Items: library.slice(start, start + 18),
+            TotalRecordCount: library.length,
+          },
+        ];
+  });
+  await renderPage(api);
+  await screen.findByText("Movie 0");
+  const list = () => jest.mocked(FlashList<CardData>).mock.lastCall?.[0];
+  expect(list()?.ListFooterComponent).toBeUndefined();
+
+  await act(async () => list()?.onEndReached?.());
+  await waitFor(() => expect(list()?.ListFooterComponent).toBeTruthy());
+
+  isDown = false;
+  const footer = () =>
+    list()?.ListFooterComponent as ReactElement<
+      ComponentProps<typeof GridRetry>
+    >;
+  expect(footer().props.isRetrying).toBe(false);
+  await act(async () => footer().props.onRetry());
+  // Shown at work, and not started over by another tap.
+  await waitFor(() => expect(footer().props.isRetrying).toBe(true));
+  await act(async () => footer().props.onRetry());
+  await act(async () => held[0]());
+  await waitFor(() => expect(list()?.data?.at(-1)?.id).toBe("item-18"));
+  expect(held).toHaveLength(1);
+  expect(list()?.ListFooterComponent).toBeUndefined();
 });
 
 test("offers to match all in the TV genres and tags", async () => {

@@ -11,6 +11,7 @@ import {
 } from "@/constants/Library";
 import { PLAY_QUEUE_MAX_ITEMS } from "@/constants/Playback";
 import type { AlphabetJumpParams } from "@/utils/jellyfin/alphabetJump";
+import { ignoresNamePunctuation } from "@/utils/jellyfin/serverVersion";
 import {
   buildLibraryQueueQuery,
   type ItemsRequest,
@@ -32,8 +33,12 @@ interface PicksToCheck {
 
 /** A page of the server requested before anything needs it. */
 interface PageAhead {
-  /** Undefined when it failed: whoever needs the page asks for it again. */
-  page: Promise<BaseItemDto[] | undefined>;
+  /**
+   * The page, once. Undefined after that, or when it failed: whoever needs it
+   * asks for it again. It is let go of here since most of its items get
+   * dropped, while React Query keeps every cursor as long as the list.
+   */
+  take: () => Promise<BaseItemDto[] | undefined>;
   cancel: () => void;
 }
 
@@ -57,6 +62,7 @@ export interface ItemsCursor {
   /** The request being paged. Kept, since an offset only means something in it. */
   request: LibraryApiGetItemsRequest & { limit: number };
   toCheck: PicksToCheck[];
+  serverVersion?: string | null;
   /**
    * The server's own offset, which counts the items the app dropped too. A
    * list read backwards goes on with what is before it.
@@ -81,19 +87,25 @@ interface ListSource {
 }
 
 /**
- * How Jellyfin 12 compares genres and tags (`GetCleanValue`): without case,
- * diacritics or punctuation. The picker offers one spelling of such names, so
- * an item with another one still has to match.
+ * How the server compares genres and tags: without case or diacritics, and
+ * from Jellyfin 12 on without punctuation. The picker offers one spelling of
+ * such names, so an item with another one still has to match.
  */
-const cleanName = (name: string): string =>
-  deburr(name.normalize("NFD"))
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+const cleanName = (name: string, serverVersion?: string | null): string => {
+  const folded = deburr(name.normalize("NFD")).toLowerCase().trim();
+  if (!ignoresNamePunctuation(serverVersion)) return folded;
+  // Nothing but symbols, an emoji tag say: those are told apart as they are.
+  return folded.replace(/[^\p{L}\p{N}]+/gu, " ").trim() || name;
+};
 
-const hasEveryPick = (item: BaseItemDto, toCheck: PicksToCheck[]): boolean =>
+const hasEveryPick = (
+  item: BaseItemDto,
+  { toCheck, serverVersion }: ItemsCursor,
+): boolean =>
   toCheck.every(({ field, names }) => {
-    const own = new Set(item[field]?.map(cleanName));
+    const own = new Set(
+      item[field]?.map((name) => cleanName(name, serverVersion)),
+    );
     return names.every((name) => own.has(name));
   });
 
@@ -106,6 +118,7 @@ export const countQuery = ({ api, request, options }: ListSource) => {
   // order and page size of the list.
   const {
     matchAll: _matchAll,
+    serverVersion: _serverVersion,
     sortBy: _sortBy,
     sortOrder: _sortOrder,
     fields: _fields,
@@ -138,7 +151,9 @@ export const countQuery = ({ api, request, options }: ListSource) => {
       });
       return response.data.TotalRecordCount ?? 0;
     },
-    staleTime: PICK_COUNT_STALE_TIME,
+    // A count that is off only picks a slower set to read, but a zero ends the
+    // list unasked, and an item marked as a favourite meanwhile can match.
+    staleTime: ({ state }) => (state.data === 0 ? 0 : PICK_COUNT_STALE_TIME),
     // The list that waits for it is what gets tried again.
     retry: false,
   });
@@ -199,7 +214,7 @@ const startList = async (
   { index = 0, before = {} }: ListStart,
   signal?: AbortSignal,
 ): Promise<ItemsCursor | null> => {
-  const { matchAll = [], ...request } = source.request;
+  const { matchAll = [], serverVersion, ...request } = source.request;
   const count = (counted: ItemsRequest) => {
     const query = countQuery({ ...source, request: counted });
     // Unless the grid shows that count as well: it still wants it.
@@ -214,6 +229,7 @@ const startList = async (
   };
   const startAt = async (sent: ItemsCursor["request"]) => ({
     request: sent,
+    serverVersion,
     startIndex:
       Object.keys(before).length > 0
         ? await count({ ...sent, ...before })
@@ -254,7 +270,9 @@ const startList = async (
     })),
     toCheck: lists.map(({ list, picks, sent }) => ({
       field: ITEM_FIELD[list],
-      names: picks.filter((_, index) => index !== sent).map(cleanName),
+      names: picks
+        .filter((_, index) => index !== sent)
+        .map((name) => cleanName(name, serverVersion)),
     })),
   };
 };
@@ -320,11 +338,20 @@ export const fetchItemsPage = async ({
   };
   const readAhead = (from: number): PageAhead => {
     const controller = new AbortController();
-    const cancel = () => controller.abort();
-    if (signal?.aborted) cancel();
+    let page: ReturnType<PageAhead["take"]> | undefined;
+    const cancel = () => {
+      controller.abort();
+      page = undefined;
+    };
+    if (signal?.aborted) controller.abort();
     signal?.addEventListener("abort", cancel);
+    page = read(from, controller.signal).catch(() => undefined);
     return {
-      page: read(from, controller.signal).catch(() => undefined),
+      take: async () => {
+        const taken = page;
+        page = undefined;
+        return taken;
+      },
       cancel,
     };
   };
@@ -334,14 +361,14 @@ export const fetchItemsPage = async ({
   const readsAll = toCheck.length > 0 && isRandom(source.request);
   let items: BaseItemDto[] = [];
   while (hasMore() && (items.length === 0 || readsAll)) {
-    const page = (await ahead?.page) ?? (await read(startIndex, signal));
+    const page = (await ahead?.take()) ?? (await read(startIndex, signal));
     // By what was asked for when less came back: the server drops items it
     // cannot read after it cut the page. More than that was not dropped.
     startIndex = backwards
       ? Math.max(0, startIndex - request.limit)
       : startIndex + Math.max(request.limit, page.length);
     ahead = toCheck.length > 0 && hasMore() ? readAhead(startIndex) : undefined;
-    const found = page.filter((item) => hasEveryPick(item, toCheck));
+    const found = page.filter((item) => hasEveryPick(item, list));
     items = backwards ? [...found, ...items] : [...items, ...found];
   }
 
@@ -384,7 +411,9 @@ export const fetchQueueItems = async ({
   // they are asked for once it is known which items are queued.
   const { fields, ...scanned } = query;
   const request = { ...scanned, enableImages: false, enableUserData: false };
-  const ids: string[] = [];
+  // A set: a list that changes during the scan can hand an item over twice, and
+  // the player finds its place in the queue by id.
+  const ids = new Set<string>();
   let cursor: ItemsCursor | undefined;
   do {
     const page = await fetchItemsPage({
@@ -395,13 +424,13 @@ export const fetchQueueItems = async ({
       cursor,
       signal,
     });
-    ids.push(...page.Items.flatMap(({ Id }) => Id ?? []));
+    for (const { Id } of page.Items) if (Id) ids.add(Id);
     cursor = page.next;
-  } while (cursor && ids.length < PLAY_QUEUE_MAX_ITEMS);
+  } while (cursor && ids.size < PLAY_QUEUE_MAX_ITEMS);
   cursor?.ahead?.cancel();
-  if (ids.length === 0) return [];
+  if (ids.size === 0) return [];
 
-  const queued = ids.slice(0, PLAY_QUEUE_MAX_ITEMS);
+  const queued = [...ids].slice(0, PLAY_QUEUE_MAX_ITEMS);
   const response = await getLibraryApi(api).getItems(
     {
       userId: filter.userId,

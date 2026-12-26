@@ -47,6 +47,7 @@ export const makeItemsServer = (
   let gate: Promise<void> | undefined;
   let isHeld = (_params: URLSearchParams) => true;
   let isFailing = (_params: URLSearchParams) => false;
+  let fails: ((params: URLSearchParams) => boolean) | undefined;
 
   const answer = (params: URLSearchParams) => {
     const ids = params.get("ids") ? params.getAll("ids") : [];
@@ -97,13 +98,21 @@ export const makeItemsServer = (
     };
     seen.push(request);
     if (gate && isHeld(request.params)) {
-      const cancelled = new Promise<never>((_, reject) =>
-        config.signal?.addEventListener?.("abort", () => {
+      let cancel = () => {};
+      const cancelled = new Promise<never>((_, reject) => {
+        cancel = () => {
           request.aborted = true;
           reject(new CanceledError());
-        }),
-      );
+        };
+      });
+      config.signal?.addEventListener?.("abort", cancel);
       await Promise.race([gate, cancelled]);
+      // Answered from here on: a later cancel is not this request's.
+      config.signal?.removeEventListener?.("abort", cancel);
+    }
+    if (fails?.(request.params)) {
+      fails = undefined;
+      return [503];
     }
     if (isFailing(request.params)) return [503, {}];
     return [200, answer(request.params)];
@@ -121,6 +130,10 @@ export const makeItemsServer = (
       return () => {
         isFailing = () => false;
       };
+    },
+    /** Answers the next request like this one with an error, once. */
+    failOnce: (matching: (params: URLSearchParams) => boolean) => {
+      fails = matching;
     },
     hold: (matching = (_params: URLSearchParams) => true) => {
       isHeld = matching;
