@@ -724,6 +724,41 @@ describe("the play queue", () => {
     expect(ahead.every(({ aborted }) => aborted)).toBe(true);
   });
 
+  // An item added before the place read so far moves one already read onto the
+  // next page, and the player finds its place in the queue by id.
+  test("queues an item once when the list moves during the scan", async () => {
+    // Sparse enough that the queue needs a second page, with a match at the end
+    // of the first one: every odd movie is a Drama, one in eight a match.
+    const changing = movies(1000, (index) => ({
+      Genres: [
+        ...(index % 2 === 1 ? ["Drama"] : []),
+        ...(index % 2 === 0 || index % 8 === 7 ? ["Crime"] : []),
+      ],
+    }));
+    const [added] = movies(1, () => ({
+      Id: "movie-added",
+      Genres: ["Drama", "Crime"],
+    }));
+    const first = idsOf(changing, (_, index) => index % 8 === 7).slice(
+      0,
+      PLAY_QUEUE_MAX_ITEMS,
+    );
+    const server = makeItemsServer(changing);
+    const release = server.hold(
+      (params) => Number(params.get("startIndex")) > 0,
+    );
+
+    const pending = readQueue(server, {
+      shuffle: false,
+      of: matchingAll({ genres: ["Drama", "Crime"] }),
+    });
+    await settle();
+    changing.unshift(added);
+    release();
+
+    expect((await pending).map((item) => item.Id)).toEqual(first);
+  });
+
   test("is empty when nothing has every pick", async () => {
     const server = makeItemsServer(library);
 

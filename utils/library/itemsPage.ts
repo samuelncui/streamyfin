@@ -336,7 +336,9 @@ export const fetchQueueItems = async ({
   // they are asked for once it is known which items are queued.
   const { fields, ...scanned } = query;
   const request = { ...scanned, enableImages: false, enableUserData: false };
-  const ids: string[] = [];
+  // A set: a list that changes during the scan can hand an item over twice, and
+  // the player finds its place in the queue by id.
+  const ids = new Set<string>();
   let cursor: ItemsCursor | undefined;
   do {
     const page = await fetchItemsPage({
@@ -347,13 +349,13 @@ export const fetchQueueItems = async ({
       cursor,
       signal,
     });
-    ids.push(...page.Items.flatMap(({ Id }) => Id ?? []));
+    for (const { Id } of page.Items) if (Id) ids.add(Id);
     cursor = page.next;
-  } while (cursor && ids.length < PLAY_QUEUE_MAX_ITEMS);
+  } while (cursor && ids.size < PLAY_QUEUE_MAX_ITEMS);
   cursor?.ahead?.cancel();
-  if (ids.length === 0) return [];
+  if (ids.size === 0) return [];
 
-  const queued = ids.slice(0, PLAY_QUEUE_MAX_ITEMS);
+  const queued = [...ids].slice(0, PLAY_QUEUE_MAX_ITEMS);
   const response = await getLibraryApi(api).getItems(
     {
       userId: filter.userId,
