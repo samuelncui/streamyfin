@@ -42,7 +42,6 @@ import { useOfflineMode } from "@/providers/OfflineModeProvider";
 import { useSettings } from "@/utils/atoms/settings";
 import { getItemImageUrl } from "@/utils/jellyfin/image/getItemImageUrl";
 import {
-  canPlayInRemoteSession,
   hasNoSource,
   isPlayableItem,
 } from "@/utils/jellyfin/media/isPlayableItem";
@@ -50,7 +49,6 @@ import { AddToFavorites } from "./AddToFavorites";
 import { AddToWatchlist } from "./AddToWatchlist";
 import { ItemHeader } from "./ItemHeader";
 import { ItemTechnicalDetails } from "./ItemTechnicalDetails";
-import { PlayInRemoteSessionButton } from "./PlayInRemoteSession";
 
 const ItemContentTV = Platform.isTV
   ? require("./ItemContent.tv").ItemContentTV
@@ -186,24 +184,6 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
                   {!Platform.isTV && !hasNoSource(item) && (
                     <DownloadSingleItem item={itemWithSources} size='large' />
                   )}
-                  {/* Sends the item's id to another session as a Play
-                      command. The server expands a container into its
-                      items on the way, so only an unplayable leaf (a Book,
-                      a Photo) has nothing to offer the other session. */}
-                  {canPlayInRemoteSession(item) &&
-                    !settings.hideRemoteSessionButton && (
-                      <PlayInRemoteSessionButton
-                        // What Play gets: its resume point is the selected
-                        // version's, so the press waits until that is in.
-                        item={playButtonItem ?? item}
-                        mediaSourceId={
-                          selectedOptions?.mediaSource?.Id ?? undefined
-                        }
-                        size='large'
-                        pointerEvents={isVersionPending ? "none" : "auto"}
-                      />
-                    )}
-
                   {/* Until the selected version's own state is in, the
                       toggle would mark the primary version instead. */}
                   <PlayedStatus
@@ -226,13 +206,10 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
     item,
     versionItem,
     isVersionPending,
-    playButtonItem,
-    selectedOptions?.mediaSource?.Id,
     navigation,
     itemWithSources,
     isOffline,
     headerHasButtons,
-    settings.hideRemoteSessionButton,
     settings.streamyStatsServerUrl,
     settings.hideWatchlistsTab,
   ]);
