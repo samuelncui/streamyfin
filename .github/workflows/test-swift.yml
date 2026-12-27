@@ -1,0 +1,19 @@
+name: Test Swift
+
+# Only on test branches of a fork. On its own, so that a Mac runner it holds or waits for never delays the IPA.
+on:
+  push:
+    branches: ["test/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  swift-checks:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/ios/run-native-checks.sh
