@@ -735,15 +735,18 @@ const LibraryPage = () => {
       : null,
   });
   const shown = itemsGrid.shown ?? NO_PLACES;
-  // On TV the grid has a button for it. A phone tells when the grid is there to
-  // be seen, and takes it back once nothing is missing. The message leaves by
-  // itself before that, as any other does: scrolling on asks again too.
+  // Told when the grid is there to be seen, and taken back once nothing is
+  // missing. The message leaves by itself before that, as any other does:
+  // scrolling on asks again too. On TV the button for it is below the last row:
+  // the remote does not reach into a message.
   const isFocused = useIsFocused();
   useEffect(() => {
-    if (Platform.isTV || !itemsGrid.failedAt || !isFocused) return;
+    if (!itemsGrid.failedAt || !isFocused) return;
     toast.error(t("common.something_went_wrong"), {
       id: "library-grid",
-      action: { label: t("home.retry"), onClick: itemsGrid.retry },
+      ...(!Platform.isTV && {
+        action: { label: t("home.retry"), onClick: itemsGrid.retry },
+      }),
     });
     return () => {
       toast.dismiss("library-grid");

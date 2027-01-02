@@ -2096,6 +2096,28 @@ describe("the letters on TV", () => {
     await waitFor(() => expect(timesFocused("N1")).toBe(2));
   });
 
+  // The button to try again is below the last of the rows, far off the screen.
+  test("say so when a letter's titles cannot be read", async () => {
+    const { api, pick, scrollToOffset } = await renderLetters();
+    let isDown = true;
+    answerPages(api, lettered(9), () => {
+      if (isDown) throw new Error("unavailable");
+    });
+    await pick("N");
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("common.something_went_wrong", {
+        id: "library-grid",
+      }),
+    );
+    expect(scrollToOffset).not.toHaveBeenCalled();
+
+    isDown = false;
+    await pick("N");
+    await waitFor(() => expect(scrollToOffset).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.dismiss).toHaveBeenCalledWith("library-grid");
+  });
+
   // The button is there with the library, before the first of its movies.
   test("lead to their place when nothing of the list was there yet", async () => {
     let release!: () => void;
