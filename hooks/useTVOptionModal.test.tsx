@@ -13,6 +13,7 @@ import { Dimensions, Pressable, Text } from "react-native";
 import TVOptionModal from "@/app/(auth)/tv-option-modal";
 import { TVSheetTiming } from "@/constants/TVSheet";
 import { useTVOptionModal } from "@/hooks/useTVOptionModal";
+import { tvOptionModalAtom } from "@/utils/atoms/tvOptionModal";
 import { scaleSize } from "@/utils/scaleSize";
 import { store } from "@/utils/store";
 
@@ -22,8 +23,12 @@ const mockRouter = {
   back: jest.fn(() => {
     mockCalls.push("back");
   }),
-  push: jest.fn(),
+  push: jest.fn(() => true),
 };
+jest.mock(
+  "expo-router/react-navigation",
+  () => jest.requireActual("@/test-utils/expoRouter").reactNavigationModule,
+);
 jest.mock("@/hooks/useAppRouter", () => ({
   __esModule: true,
   default: () => mockRouter,
@@ -39,15 +44,26 @@ jest.mock("@/hooks/useTVBackPress", () => ({
   },
 }));
 // The real scale reads the settings atom, which loads the whole settings UI.
+let mockTextGrowth = 1;
 jest.mock("@/constants/TVTypography", () => ({
   useScaledTVTypography: () => ({ callout: 20 }),
+  useScaleWithText: () => (size: number) =>
+    jest.requireActual("@/utils/scaleSize").scaleSize(size) * mockTextGrowth,
 }));
 /** How many times one press fires onPress, to stand for a remote that fires twice. */
 let mockSelectFires = 1;
 // The real card pulls the TV focus animation and, through it, the whole
 // provider tree. The sheet only needs something to press.
-const MockOptionCard = (props: { label: string; onPress: () => void }) => (
+interface MockOptionCardProps {
+  label: string;
+  onPress: () => void;
+  width: number;
+  height: number;
+}
+const MockOptionCard = (props: MockOptionCardProps) => (
   <Pressable
+    accessibilityRole='button'
+    style={{ width: props.width, height: props.height }}
     onPress={() => {
       for (let fire = 0; fire < mockSelectFires; fire++) props.onPress();
     }}
@@ -56,8 +72,7 @@ const MockOptionCard = (props: { label: string; onPress: () => void }) => (
   </Pressable>
 );
 jest.mock("@/components/tv", () => ({
-  TVOptionCard: (props: { label: string; onPress: () => void }) =>
-    MockOptionCard(props),
+  TVOptionCard: (props: MockOptionCardProps) => MockOptionCard(props),
 }));
 
 const openSheet = async (
@@ -175,14 +190,37 @@ describe("TV option sheet", () => {
   });
 });
 
+describe("TV option sheet, when the router drops the push", () => {
+  const sheet = (title: string) => ({ title, options: [], onSelect: () => {} });
+
+  // Another sheet is on its way up: it must open on its own list.
+  test("says so and leaves the sheet that came first its list", async () => {
+    const { result } = await renderHook(() => useTVOptionModal());
+    expect(result.current.showOptions(sheet("Audio"))).toBe(true);
+    mockRouter.push.mockReturnValueOnce(false);
+
+    expect(result.current.showOptions(sheet("Still watching?"))).toBe(false);
+    expect(store.get(tvOptionModalAtom)?.title).toBe("Audio");
+  });
+});
+
 // On tvOS only the current pick can take the focus until it has, and UIKit does
 // not give it to a card outside the window: the app language list opened on
 // "Magyar" had no focus at all, and no press moved it.
 describe("TV option sheet, where the list opens", () => {
-  beforeEach(() => jest.useFakeTimers());
-  afterEach(() => jest.useRealTimers());
+  // Every display size draws the cards larger than 160, so the offset has to
+  // count with the width they really have.
+  const cardWidth = scaleSize(160) * 1.3;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    mockTextGrowth = 1.3;
+  });
+  afterEach(() => {
+    mockTextGrowth = 1;
+    jest.useRealTimers();
+  });
 
-  /** The pick's left and right edges in the window, on a list of 160 wide cards. */
+  /** The pick's left and right edges in the window. */
   const openOn = async (pick: number, count: number) => {
     const { result } = await renderHook(() => useTVOptionModal());
     await act(async () => {
@@ -208,8 +246,8 @@ describe("TV option sheet, where the list opens", () => {
       (node) => node.type === "RCTScrollView",
     );
     const offset = list.props.contentOffset?.x ?? 0;
-    const left = scaleSize(48) + pick * scaleSize(160 + 12) - offset;
-    return { offset, left, right: left + scaleSize(160) };
+    const left = scaleSize(48) + pick * (cardWidth + scaleSize(12)) - offset;
+    return { offset, left, right: left + cardWidth };
   };
   const { width } = Dimensions.get("window");
 
@@ -233,5 +271,25 @@ describe("TV option sheet, where the list opens", () => {
     ["every card fits", 3, 4],
   ])("opens at the start when %s", async (_, pick, count) => {
     expect((await openOn(pick, count)).offset).toBe(0);
+  });
+});
+
+// The text of a card grows with the size picked in the settings. In a card that
+// did not, a long audio track spilled over the top and bottom edges.
+describe("TV option sheet, with larger text", () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    mockTextGrowth = 1;
+    jest.useRealTimers();
+  });
+
+  test("grows the cards with their text", async () => {
+    mockTextGrowth = 1.4;
+    await openSheet(false);
+
+    expect(screen.getByRole("button", { name: "French" })).toHaveStyle({
+      width: scaleSize(160) * 1.4,
+      height: scaleSize(75) * 1.4,
+    });
   });
 });

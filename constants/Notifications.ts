@@ -9,6 +9,9 @@ export const PUSH_DEVICE_PATH = "/Streamyfin/device";
 /** The Android channel the download notifications are posted to, which _layout creates. */
 export const DOWNLOAD_NOTIFICATION_CHANNEL = "downloads";
 
+/** The Android channel the player's controls are posted to, by `PlaybackService.kt`. */
+export const PLAYBACK_NOTIFICATION_CHANNEL = "streamyfin_video_playback";
+
 /** The plugin route a person reads and replaces their notification choices at. */
 export const MY_NOTIFICATIONS_PATH = "/Streamyfin/v1/notifications/mine";
 
@@ -20,6 +23,15 @@ export const AWAITED_TITLE_EVENT = "awaitedTitle";
 
 /** The query name every reader of the person's notification choices shares. */
 export const MY_NOTIFICATIONS_QUERY = "myNotifications";
+
+/** The query name of whether the server's plugin has those choices at all. */
+export const NOTIFICATIONS_OFFERED_QUERY = "notificationsOffered";
+
+/**
+ * How long that answer holds, in ms: Settings asks again the next time it opens
+ * after that, not while it stays open. It only changes with a plugin update.
+ */
+export const NOTIFICATIONS_OFFERED_STALE_MS = 60 * 60 * 1000;
 
 /** The app's Notifications screen, which Settings and the iOS Settings link open. */
 export const NOTIFICATIONS_SETTINGS_ROUTE = "/settings/notifications";

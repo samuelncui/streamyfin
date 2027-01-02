@@ -1,7 +1,14 @@
 import type { Api } from "@jellyfin/sdk";
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client";
 import React from "react";
-import { Animated, Pressable, StyleSheet, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import {
+  Animated,
+  Pressable,
+  StyleSheet,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { Image } from "@/components/common/ServerImage";
 import { Text } from "@/components/common/Text";
 import { useTVFocusAnimation } from "@/components/tv/hooks/useTVFocusAnimation";
@@ -12,6 +19,7 @@ interface TVChannelCardProps {
   channel: BaseItemDto;
   api: Api | null;
   onPress: () => void;
+  refSetter?: (ref: ViewInstance | null) => void;
   hasTVPreferredFocus?: boolean;
   disabled?: boolean;
 }
@@ -25,9 +33,11 @@ export const TVChannelCard: React.FC<TVChannelCardProps> = ({
   channel,
   api,
   onPress,
+  refSetter,
   hasTVPreferredFocus = false,
   disabled = false,
 }) => {
+  const { t } = useTranslation();
   const typography = useScaledTVTypography();
   const { focused, handleFocus, handleBlur, animatedStyle } =
     useTVFocusAnimation({
@@ -42,6 +52,7 @@ export const TVChannelCard: React.FC<TVChannelCardProps> = ({
 
   return (
     <Pressable
+      ref={refSetter}
       onPress={onPress}
       onFocus={handleFocus}
       onBlur={handleBlur}
@@ -81,6 +92,8 @@ export const TVChannelCard: React.FC<TVChannelCardProps> = ({
               ]}
             >
               <Text
+                adjustsFontSizeToFit
+                numberOfLines={1}
                 style={[
                   styles.numberText,
                   {
@@ -123,7 +136,7 @@ export const TVChannelCard: React.FC<TVChannelCardProps> = ({
               },
             ]}
           >
-            Ch. {channel.ChannelNumber}
+            {t("live_tv.channel_number", { number: channel.ChannelNumber })}
           </Text>
         )}
       </Animated.View>
@@ -169,7 +182,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   numberText: {
+    width: "100%",
     fontWeight: "bold",
+    textAlign: "center",
   },
   channelName: {
     fontWeight: "600",

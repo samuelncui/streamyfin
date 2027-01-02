@@ -1,4 +1,5 @@
 import { MAX_BITRATE_KEY } from "@/constants/Bitrate";
+import { DURABLE_STORAGE_OUTDATED_KEY } from "@/constants/DurableStorage";
 import { LOGS_STORAGE_KEY } from "@/constants/Logs";
 import {
   LEGACY_SEERR_COOKIES_STORAGE_KEY,
@@ -18,7 +19,7 @@ import {
   readIntegrationBlocks,
   renameLegacySeerrSettings,
 } from "@/utils/atoms/settingsOverrides";
-import { AUTO_BITRATE } from "@/utils/bitrate";
+import { AUTO_BITRATE, toOfferedBitrate } from "@/utils/bitrate";
 import {
   acceptedOriginsKey,
   agreement,
@@ -250,6 +251,30 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 8,
+    description:
+      "move the default quality to the closest one at or below it on jellyfin-web's list, which replaced the shorter one",
+    run: (store) => {
+      // The defaults the plugin set are recorded to be applied once. Left as it
+      // was, that record would no longer match what the plugin's value reads
+      // as, and its default would be applied again over the user's own pick.
+      // The receivers' qualities are only keys, moved as the settings load.
+      for (const key of [SETTINGS_KEY, PLUGIN_APPLIED_DEFAULTS_KEY]) {
+        const stored = readStoredObject(store, key);
+        const quality = stored?.defaultBitrate as
+          | { key?: unknown; value?: unknown }
+          | null
+          | undefined;
+        if (!stored || !quality) continue;
+        const offered =
+          toOfferedBitrate(quality.value) ?? toOfferedBitrate(quality.key);
+        if (!offered || offered.key === quality.key) continue;
+        stored.defaultBitrate = offered;
+        store.set(key, JSON.stringify(stored));
+      }
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(
@@ -260,10 +285,11 @@ export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(
 /**
  * A first launch after install: nothing has ever been written to the store.
  * Only trustworthy because `@/utils/bootstrap` runs this before any other app
- * module evaluates, so no key can have been written yet.
+ * module evaluates, so no key can have been written yet, but the list that
+ * utils/durableStorage.ts writes on tvOS as the store is created.
  */
 const isFreshInstall = (store: MigrationStorage) =>
-  store.getAllKeys().length === 0;
+  store.getAllKeys().every((key) => key === DURABLE_STORAGE_OUTDATED_KEY);
 
 /**
  * Apply any pending storage migrations. Called once from `@/utils/bootstrap`,

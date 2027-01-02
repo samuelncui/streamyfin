@@ -46,6 +46,21 @@ export const TRANSCODE_PROGRESS_POLL_INTERVAL = 5_000;
 export const NEXT_EPISODE_COUNTDOWN_MS = 10_000;
 
 /**
+ * Wall-clock time, in ms, a file can play up to its end after a seek without
+ * the player reporting a position: it reports one a second, and the one a seek
+ * lands on can be missed. Times the speed, this is media time.
+ */
+export const UNREPORTED_END_MS = 1_500;
+
+/**
+ * Media time, in ms, an episode autoplay went on to has to play with the app
+ * inactive before it counts as started. iOS says "inactive" on the way out, and
+ * "background" moments later; also for Control Center or a notification, where
+ * it can last. Until then, leaving the app ends the session.
+ */
+export const AUTOPLAY_STARTED_INACTIVE_MS = 5_000;
+
+/**
  * Longest one playback report may hold the native player's report queue, in
  * ms. Reports go out one at a time so the server sees them in order, and the
  * SDK client has no timeout of its own: without this, one request that never
@@ -70,12 +85,36 @@ export type Bitrate = {
 };
 
 /**
- * The streaming caps, highest first: what a download is made at, what the
+ * The streaming caps, highest first after Max, which caps nothing: the ones
+ * jellyfin-web offers for a video, under the names it gives them
+ * (`src/components/qualityOptions.js`). What a download is made at, what the
  * pickers of this device offer after Auto (`PLAYBACK_BITRATES`), and the
- * remote playback quality a receiver plays at. Max caps nothing.
+ * remote playback quality a receiver plays at.
  */
 export const BITRATES: Bitrate[] = [
   { key: MAX_BITRATE_KEY, value: undefined },
+  { key: "120 Mbps", value: 120_000_000 },
+  { key: "80 Mbps", value: 80_000_000 },
+  { key: "60 Mbps", value: 60_000_000 },
+  { key: "40 Mbps", value: 40_000_000 },
+  { key: "20 Mbps", value: 20_000_000 },
+  { key: "15 Mbps", value: 15_000_000 },
+  { key: "10 Mbps", value: 10_000_000 },
+  { key: "8 Mbps", value: 8_000_000 },
+  { key: "6 Mbps", value: 6_000_000 },
+  { key: "4 Mbps", value: 4_000_000 },
+  { key: "3 Mbps", value: 3_000_000 },
+  { key: "1.5 Mbps", value: 1_500_000 },
+  { key: "720 kbps", value: 720_000 },
+  { key: "420 kbps", value: 420_000 },
+];
+
+/**
+ * The caps offered until `BITRATES` became jellyfin-web's list. Read, never
+ * offered: settings stored since, downloads made at one, and the companion
+ * plugin, which still sends them.
+ */
+export const RETIRED_BITRATES: Bitrate[] = [
   { key: "8 Mb/s", value: 8_000_000 },
   { key: "4 Mb/s", value: 4_000_000 },
   { key: "2 Mb/s", value: 2_000_000 },
@@ -152,6 +191,13 @@ export const SUBTITLE_FILE_REQUEST_MS = 4_000;
 export const REMOTE_SEEK_SETTLE_MS = 3_000;
 
 /**
+ * How far a paused film's reported position moves before it counts as another
+ * seek. Longer than the few frames a decoder set up again can be off by,
+ * shorter than any skip.
+ */
+export const PAUSED_SEEK_TOLERANCE_MS = 500;
+
+/**
  * The query families that show watch progress, refetched after the server's
  * played state changed under them: by a stop report, a pull to refresh, or
  * offline progress being pushed once the connection is back.
@@ -208,3 +254,6 @@ export const PLAY_STARTING_SWEEP_DURATION = 1400;
  * moves on while playback is paused.
  */
 export const FINISH_TIME_REFRESH_MS = 1_000;
+
+/** The most cast members the native player compares a face on screen with. */
+export const MAX_ON_SCREEN_PEOPLE = 40;

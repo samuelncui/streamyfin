@@ -6,12 +6,14 @@ import type {
 } from "@jellyfin/sdk/lib/generated-client";
 import { getLibraryApi } from "@jellyfin/sdk/lib/utils/api";
 import type { OrientationLock as OrientationLockType } from "expo-screen-orientation";
-import type { TFunction } from "i18next";
+import i18next, { type TFunction } from "i18next";
 import { Platform } from "react-native";
+import { ON_SCREEN_PORTRAIT_HEIGHT_PX } from "@/constants/Images";
 import { STREAM_AUTHORIZATION } from "@/constants/Jellyfin";
-import type { Bitrate } from "@/constants/Playback";
+import { type Bitrate, MAX_ON_SCREEN_PEOPLE } from "@/constants/Playback";
 import type {
   NativePlayerConfig,
+  NativePlayerPerson,
   NativePlayerStrings,
   NativePlayerTrackMenuItem,
   NativePlayerTrackMenus,
@@ -30,9 +32,9 @@ import type { Settings } from "@/utils/atoms/settings";
 import { getActivePlayerType } from "@/utils/atoms/settings";
 import {
   type BitrateRequest,
+  bitratesForFile,
   forcesOriginalFile,
   liveTvBitrateRequest,
-  PLAYBACK_BITRATES,
   toBitrateRequest,
   toNativeQualityIndex,
   withDefaultBitrate,
@@ -41,6 +43,8 @@ import {
   getJellyfinHeaders,
   getJellyfinHeadersForUrl,
   hasHeaders,
+  hasUrlLogin,
+  isUrlForBaseUrl,
 } from "@/utils/customHeaders";
 import { resolveStartTicks } from "@/utils/directPlayer/sessionPosition";
 import { episodeCode } from "@/utils/episodeLabel";
@@ -62,7 +66,7 @@ import {
 } from "@/utils/jellyfin/subtitleUtils";
 import { type TrackTags, trackMenuText } from "@/utils/jellyfin/trackLabel";
 import { logAndCaptureError } from "@/utils/log";
-import { COMMON_SUBTITLE_LANGUAGES } from "@/utils/opensubtitles/api";
+import { commonSubtitleLanguages } from "@/utils/opensubtitles/api";
 import { resolvePlayerGestures } from "@/utils/playerGestures";
 import { generateDeviceProfile } from "@/utils/profiles/native";
 import { SEGMENT_SKIP_KEY, SEGMENT_SKIPPED_KEY } from "@/utils/segments";
@@ -154,6 +158,7 @@ export const buildNativePlayerStrings = (
   subtitles: t("player.menu.subtitles"),
   chapters: t("chapters.title"),
   technicalInfo: t("player.menu.show_technical_info"),
+  onScreenPeople: t("player.whos_on_screen"),
   playbackError: t("player.error"),
   close: t("common.close"),
   fullScreen: t("player.full_screen"),
@@ -206,6 +211,40 @@ export const buildNativePlayerStrings = (
   stopPlayback: t("player.stopPlayback"),
   stopPlayingTitle: t("player.stopPlayingTitle", { title: "%TITLE%" }),
   stopPlayingConfirm: t("player.stopPlayingConfirm"),
+  // What the error card says under its title, in place of mpv's own text.
+  playbackFailed: t("player.an_error_occurred_while_playing_the_video"),
+  more: t("tabs.more"),
+  skipBack: t("audiobooks.settings.skip_back"),
+  skipForward: t("audiobooks.settings.skip_forward"),
+  previousChapter: t("audiobooks.previous_chapter"),
+  nextChapter: t("audiobooks.next_chapter"),
+  mute: t("cast.output.mute"),
+  unmute: t("cast.output.unmute"),
+  volume: t("cast.output.volume"),
+  hashMatch: t("player.hash_match"),
+  // Read by a screen reader only.
+  brightness: t("accessibility.brightness"),
+  scrubPreview: t("accessibility.scrub_preview"),
+  downloadSubtitle: t("accessibility.download_subtitle"),
+  hearingImpaired: t("accessibility.hearing_impaired"),
+  // The badge of a machine translated subtitle.
+  aiTranslated: t("player.ai_translated"),
+  // The lines of the technical info panel.
+  techPlayMethod: t("player.technical_info.play_method"),
+  techTranscodeReasons: t("player.technical_info.transcode_reasons"),
+  techVideoCodec: t("player.technical_info.video_codec"),
+  techAudioCodec: t("player.technical_info.audio_codec"),
+  techResolution: t("player.technical_info.resolution"),
+  techRenderFps: t("player.technical_info.render_fps"),
+  techVideoBitrate: t("player.technical_info.video_bitrate"),
+  techAudioBitrate: t("player.technical_info.audio_bitrate"),
+  techDecoder: t("player.technical_info.decoder_label"),
+  techDecoderType: t("player.technical_info.decoder_type"),
+  techBuffer: t("player.technical_info.buffer_label"),
+  techDroppedFrames: t("player.technical_info.dropped_frames_label"),
+  techPrimaries: t("player.technical_info.primaries"),
+  techGamma: t("player.technical_info.gamma"),
+  techVoDriver: t("home.settings.vo_driver.vo_mode"),
 });
 
 const mapOrientationLock = (
@@ -298,9 +337,38 @@ export const buildTrickplayDescriptor = (
   };
 };
 
+/** The cast the player can recognize: those with a portrait on the server. */
+export const buildOnScreenPeople = (
+  item: BaseItemDto,
+  api: Api,
+): NativePlayerPerson[] => {
+  const seen = new Set<string>();
+  const people: NativePlayerPerson[] = [];
+  for (const person of item.People ?? []) {
+    if (person.Type !== "Actor" && person.Type !== "GuestStar") continue;
+    const { Id: id, Name: name } = person;
+    // An actor with two characters is listed twice.
+    if (!id || !name || seen.has(id)) continue;
+    const imageUrl = getItemImageUrl(api, person, "primary", {
+      height: ON_SCREEN_PORTRAIT_HEIGHT_PX,
+      pixels: true,
+    });
+    if (!imageUrl) continue;
+    seen.add(id);
+    people.push({
+      id,
+      name,
+      role: person.Role || undefined,
+      imageUrl,
+    });
+    if (people.length === MAX_ON_SCREEN_PEOPLE) break;
+  }
+  return people;
+};
+
 /**
  * ISO 639-2/T → /B. Jellyfin's CultureDto.ThreeLetterISOLanguageName carries
- * .NET-style /T codes ("fra", "deu"), while COMMON_SUBTITLE_LANGUAGES and the
+ * .NET-style /T codes ("fra", "deu"), while the search languages and the
  * OpenSubtitles 3→2 mapping use /B codes ("fre", "ger") — an unmapped /T code
  * matches neither the picker nor the fallback search. ron maps to the app
  * list's existing "rom" entry rather than the standard "rum".
@@ -329,11 +397,11 @@ const ISO_639_2_T_TO_B: Record<string, string> = {
 };
 
 /** The subtitle search's languages, and the one it starts on: the user's subtitle language, else English. */
-export const subtitleSearchLanguageOptions = (settings: Settings) => ({
-  subtitleSearchLanguages: COMMON_SUBTITLE_LANGUAGES.map((l) => ({
-    code: l.code,
-    name: l.name,
-  })),
+export const subtitleSearchLanguageOptions = (
+  settings: Settings,
+  t: TFunction,
+) => ({
+  subtitleSearchLanguages: commonSubtitleLanguages(t),
   subtitleSearchDefaultLanguage: (() => {
     const raw =
       settings.defaultSubtitleLanguage?.ThreeLetterISOLanguageName?.toLowerCase();
@@ -440,15 +508,17 @@ export const buildTrackMenus = (options: {
   // always re-negotiates the stream, so every entry is requiresReload.
   const qualityItems: NativePlayerTrackMenuItem[] = options.offline
     ? []
-    : PLAYBACK_BITRATES.map((bitrate) => {
-        const index = toNativeQualityIndex(toBitrateRequest(bitrate));
-        return {
-          label: options.qualityLabel(bitrate),
-          jellyfinIndex: index,
-          selected: index === toNativeQualityIndex(options.bitrateValue),
-          requiresReload: true,
-        };
-      });
+    : bitratesForFile(options.mediaSource, options.bitrateValue).map(
+        (bitrate) => {
+          const index = toNativeQualityIndex(toBitrateRequest(bitrate));
+          return {
+            label: options.qualityLabel(bitrate),
+            jellyfinIndex: index,
+            selected: index === toNativeQualityIndex(options.bitrateValue),
+            requiresReload: true,
+          };
+        },
+      );
 
   return { subtitles: subtitleItems, audio: audioItems, quality: qualityItems };
 };
@@ -684,13 +754,29 @@ export async function buildNativePlayerConfig(params: {
     videoStream?.Rotation,
   );
 
-  // 4. Headers, online only, with no Authorization for a remote stream
+  // 4. Headers, online only
   let headers: Record<string, string> | undefined;
   if (!offline) {
     const built: Record<string, string> = {};
     const isRemoteStream =
       mediaSource.IsRemote && mediaSource.Protocol === "Http";
-    if (!isRemoteStream) built.Authorization = STREAM_AUTHORIZATION;
+    // What the source requires is for whoever fetches it: the server, unless
+    // the player streams the source's own Path (remote and not transcoded).
+    const required =
+      isRemoteStream && !mediaSource.TranscodingUrl
+        ? stream.requiredHttpHeaders
+        : undefined;
+    // Only for what the Jellyfin server serves, a remote source it transcodes
+    // included, and never next to headers the source requires or to the login
+    // in its address.
+    if (
+      !isRemoteStream ||
+      (!hasHeaders(required) &&
+        !hasUrlLogin(stream.url) &&
+        isUrlForBaseUrl(stream.url, api?.basePath ?? ""))
+    ) {
+      built.Authorization = STREAM_AUTHORIZATION;
+    }
     // Custom proxy auth headers, but only when the stream really comes from
     // the Jellyfin server: MPV applies headers to every request it makes, so
     // sending them with a remote/external stream would leak them.
@@ -698,15 +784,7 @@ export async function buildNativePlayerConfig(params: {
       built,
       getJellyfinHeadersForUrl(stream.url, api?.basePath) ?? {},
     );
-    // What the source requires is for whoever fetches it: the server, unless
-    // the player streams the source's own Path (remote and not transcoded).
-    if (
-      isRemoteStream &&
-      !mediaSource.TranscodingUrl &&
-      stream.requiredHttpHeaders
-    ) {
-      Object.assign(built, stream.requiredHttpHeaders);
-    }
+    Object.assign(built, required);
     // Last, so a custom or required header of the same name is kept as is.
     const withLanguage = withAcceptLanguageForUrl(
       built,
@@ -777,6 +855,8 @@ export async function buildNativePlayerConfig(params: {
           const headers = getJellyfinHeaders(api?.basePath);
           return hasHeaders(headers) ? headers : undefined;
         })(),
+    // A download has no portraits to compare the faces with.
+    people: api && !offline ? buildOnScreenPeople(item, api) : undefined,
     chapters:
       item.Chapters?.map((c) => ({
         name: c.Name ?? undefined,
@@ -849,7 +929,7 @@ export async function buildNativePlayerConfig(params: {
       // Server search needs connectivity; the OpenSubtitles fallback needs
       // the network either way — offline sessions hide the entry.
       subtitleSearchEnabled: !offline && !!api,
-      ...subtitleSearchLanguageOptions(settings),
+      ...subtitleSearchLanguageOptions(settings, i18next.t),
       strings,
       allowCast: castAllowed,
       outputPickerStrings: castAllowed ? params.outputPickerStrings : undefined,

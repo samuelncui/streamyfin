@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,6 +35,7 @@ import androidx.tv.material3.Text
 import expo.modules.mpvplayer.nativeplayer.PlayerViewModel
 import expo.modules.mpvplayer.nativeplayer.TvFocusZone
 import expo.modules.mpvplayer.nativeplayer.deriveTvFocusZone
+import expo.modules.mpvplayer.nativeplayer.onscreen.OnScreenPeoplePanel
 
 @Composable
 fun TvPlayerScreen(
@@ -56,7 +61,9 @@ fun TvPlayerScreen(
             viewModel.showStillWatching ||
             viewModel.showExitConfirmation
 
-    Box(modifier = modifier.fillMaxSize()) {
+    // The end-to-end bench reads this name on screen: the native controls are up, over that engine.
+    val marker = if (viewModel.isMpvEngine) "native-player-mpv" else "native-player-exoplayer"
+    Box(modifier = modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag(marker)) {
         // --- 1. Scrims & Chrome Layer ---
         AnimatedVisibility(
             visible = showChrome && !isModalOpen,
@@ -106,7 +113,13 @@ fun TvPlayerScreen(
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     // Top: Metadata Header
-                    TvMetadataHeader(viewModel = viewModel)
+                    // Side by side: a long title ends where the names begin.
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        Box(modifier = Modifier.weight(1f)) { TvMetadataHeader(viewModel = viewModel) }
+                        if (viewModel.controlsVisible && !viewModel.isScrubbing) {
+                            viewModel.onScreenPeople?.let { OnScreenPeoplePanel(it.listed, viewModel.imageHeaders) }
+                        }
+                    }
 
                     // Bottom: Controls Row + Transport Bar
                     Column(

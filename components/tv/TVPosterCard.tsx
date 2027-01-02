@@ -388,7 +388,7 @@ const TVPosterCardContentComponent: React.FC<
             marginTop: scaleSize(4),
           }}
         >
-          {item.ChildCount} tracks
+          {t("music.track_count", { count: item.ChildCount })}
         </Text>
       );
     }
@@ -604,6 +604,7 @@ const TVPosterCardContentComponent: React.FC<
       ]}
     >
       <Pressable
+        testID={`tv-poster-${item.Id}`}
         ref={refSetter}
         onPress={handlePress}
         onLongPress={onLongPress ? handleLongPress : undefined}

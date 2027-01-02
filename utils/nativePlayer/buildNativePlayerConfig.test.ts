@@ -4,6 +4,8 @@ import type {
   MediaStream,
 } from "@jellyfin/sdk/lib/generated-client";
 import i18next from "i18next";
+import { Platform } from "react-native";
+import { MAX_ON_SCREEN_PEOPLE } from "@/constants/Playback";
 import type { NativePlayerStrings } from "@/modules/mpv-player";
 import { setJellyfinHeaders } from "@/test-utils/customHeaders";
 import { CACHE, fakeFiles } from "@/test-utils/fileSystem";
@@ -14,6 +16,7 @@ import {
   buildMetadata,
   buildNativePlayerConfig,
   buildNativePlayerStrings,
+  buildOnScreenPeople,
 } from "./buildNativePlayerConfig";
 
 jest.mock("@/utils/customHeaders", () =>
@@ -191,6 +194,46 @@ describe("the native player's stream headers", () => {
         transcodingUrl: "/videos/1/master.m3u8",
       }),
     ).not.toHaveProperty("User-Agent");
+  });
+
+  // MpvStreamAccess.kt tells the server's streams from a channel's own by it.
+  test("carry the Authorization on a remote source the server transcodes", async () => {
+    setJellyfinHeaders({ "X-Proxy": "secret" }, SERVER);
+
+    expect(
+      await streamHeaders({
+        url: `${SERVER}/videos/1/master.m3u8`,
+        remote: true,
+        transcodingUrl: "/videos/1/master.m3u8",
+      }),
+    ).toEqual({
+      "Accept-Language": "sv",
+      Authorization: 'MediaBrowser Token=""',
+      "X-Proxy": "secret",
+    });
+  });
+
+  // A header of that name takes the place of the login.
+  test("leave the Authorization out of a remote source whose address holds a login", async () => {
+    expect(
+      await streamHeaders({
+        url: `${SERVER.replace("://", "://user:pass@")}/iptv/1.ts`,
+        remote: true,
+      }),
+    ).toEqual({ "Accept-Language": "sv" });
+  });
+
+  test("leave the Authorization out of a remote source that requires headers", async () => {
+    expect(
+      await streamHeaders({
+        url: `${SERVER}/iptv/1.m3u8`,
+        requiredHttpHeaders: { Referer: "https://channel.example/" },
+        remote: true,
+      }),
+    ).toEqual({
+      "Accept-Language": "sv",
+      Referer: "https://channel.example/",
+    });
   });
 
   test("say nothing about the language to a remote stream", async () => {
@@ -393,7 +436,7 @@ describe("the native player's quality", () => {
   });
 
   test("plays live television that names no quality uncapped under a fixed default", async () => {
-    await build(undefined, { key: "4 Mb/s", value: 4_000_000 }, CHANNEL);
+    await build(undefined, { key: "4 Mbps", value: 4_000_000 }, CHANNEL);
 
     expect(askedBitrate()).toBeUndefined();
   });
@@ -467,15 +510,23 @@ describe("the native player's quality", () => {
         selected: false,
       }),
       expect.objectContaining({
-        label: "8 Mb/s",
-        jellyfinIndex: 8_000_000,
+        label: "120 Mbps",
+        jellyfinIndex: 120_000_000,
         selected: false,
       }),
-      expect.objectContaining({ label: "4 Mb/s", selected: false }),
-      expect.objectContaining({ label: "2 Mb/s", selected: false }),
-      expect.objectContaining({ label: "1 Mb/s", selected: false }),
-      expect.objectContaining({ label: "500 Kb/s", selected: false }),
-      expect.objectContaining({ label: "250 Kb/s", selected: false }),
+      expect.objectContaining({ label: "80 Mbps", selected: false }),
+      expect.objectContaining({ label: "60 Mbps", selected: false }),
+      expect.objectContaining({ label: "40 Mbps", selected: false }),
+      expect.objectContaining({ label: "20 Mbps", selected: false }),
+      expect.objectContaining({ label: "15 Mbps", selected: false }),
+      expect.objectContaining({ label: "10 Mbps", selected: false }),
+      expect.objectContaining({ label: "8 Mbps", selected: false }),
+      expect.objectContaining({ label: "6 Mbps", selected: false }),
+      expect.objectContaining({ label: "4 Mbps", selected: false }),
+      expect.objectContaining({ label: "3 Mbps", selected: false }),
+      expect.objectContaining({ label: "1.5 Mbps", selected: false }),
+      expect.objectContaining({ label: "720 kbps", selected: false }),
+      expect.objectContaining({ label: "420 kbps", selected: false }),
     ]);
   });
 
@@ -590,13 +641,13 @@ describe("the native player's quality, when the request names none", () => {
   });
 
   test("is the default one when it is a fixed quality", async () => {
-    const built = await build({ key: "8 Mb/s", value: 8_000_000 });
+    const built = await build({ key: "8 Mbps", value: 8_000_000 });
 
     expect(mockDetectBitrate).not.toHaveBeenCalled();
     expect(askedBitrate()).toBe(8_000_000);
-    expect(built?.config.tracks?.quality?.[2]).toEqual(
-      expect.objectContaining({ label: "8 Mb/s", selected: true }),
-    );
+    expect(
+      built?.config.tracks?.quality?.filter(({ selected }) => selected),
+    ).toEqual([expect.objectContaining({ label: "8 Mbps" })]);
   });
 
   test("is no cap when the default is Max", async () => {
@@ -1042,4 +1093,117 @@ describe("the line under the player's title", () => {
       ).toBe(expected);
     },
   );
+});
+
+describe("buildOnScreenPeople", () => {
+  const people = (list: BaseItemDto["People"]) =>
+    buildOnScreenPeople({ ...item, People: list }, api);
+
+  it("sends the actors who have a portrait, each once", () => {
+    expect(
+      people([
+        {
+          Id: "a",
+          Name: "Ann",
+          Role: "Eve",
+          Type: "Actor",
+          PrimaryImageTag: "t",
+        },
+        {
+          Id: "a",
+          Name: "Ann",
+          Role: "Eva",
+          Type: "Actor",
+          PrimaryImageTag: "t",
+        },
+        { Id: "b", Name: "Bo", Type: "GuestStar", PrimaryImageTag: "u" },
+        { Id: "c", Name: "Cy", Type: "Director", PrimaryImageTag: "v" },
+        { Id: "d", Name: "Di", Type: "Actor" },
+      ]),
+    ).toEqual([
+      {
+        id: "a",
+        name: "Ann",
+        role: "Eve",
+        imageUrl: expect.stringContaining("/Items/a/Images/Primary?"),
+      },
+      {
+        id: "b",
+        name: "Bo",
+        role: undefined,
+        imageUrl: expect.stringContaining("tag=u"),
+      },
+    ]);
+  });
+
+  it("sends nobody for an item without a cast", () => {
+    expect(people(undefined)).toEqual([]);
+  });
+
+  it("stops at the most the player compares a face with", () => {
+    const crowd = Array.from({ length: MAX_ON_SCREEN_PEOPLE + 5 }, (_, i) => ({
+      Id: `p${i}`,
+      Name: `Person ${i}`,
+      Type: "Actor" as const,
+      PrimaryImageTag: "t",
+    }));
+    const sent = people(crowd);
+
+    expect(sent).toHaveLength(MAX_ON_SCREEN_PEOPLE);
+    expect(sent[0].id).toBe("p0");
+  });
+});
+
+// A download has no portraits to compare the faces with.
+describe("the cast in the native player's config", () => {
+  const cast: BaseItemDto["People"] = [
+    { Id: "a", Name: "Ann", Type: "Actor", PrimaryImageTag: "t" },
+  ];
+  const sentPeople = async (options: { offline?: boolean } = {}) => {
+    jest.mocked(getStreamUrl).mockResolvedValue({
+      url: `${SERVER}/Videos/1/stream.mkv`,
+      sessionId: "session-1",
+      mediaSource: { Id: "source-1", MediaStreams: [] },
+    } as Awaited<ReturnType<typeof getStreamUrl>>);
+    const withCast = { ...item, People: cast };
+    const built = await buildNativePlayerConfig({
+      api,
+      userId: "user-1",
+      settings: {
+        playbackSpeedPerShow: {},
+        playbackSpeedPerMedia: {},
+      } as Settings,
+      req: { itemId: "item-1", offline: options.offline ?? false },
+      getDownloadedItemById: () =>
+        ({
+          item: withCast,
+          videoFilePath: "file:///downloads/movie.mkv",
+          mediaSource: { Id: "source-1", MediaStreams: [] },
+          userData: {},
+        }) as never,
+      strings: {} as NativePlayerStrings,
+      originalLabel: "Original",
+      burnedInLabel: (subtitle: string) => subtitle,
+      trackTags: { forced: "Forced", default: "Default", external: "External" },
+      qualityLabel: (bitrate: { key: string }) => bitrate.key,
+      item: withCast,
+    });
+    expect(built).toBeTruthy();
+    return built?.config.people;
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(["ios", "android"] as const)(
+    "goes along on %s, online",
+    async (os) => {
+      jest.replaceProperty(Platform, "OS", os);
+
+      expect((await sentPeople())?.map((person) => person.id)).toEqual(["a"]);
+    },
+  );
+
+  it("stays behind offline", async () => {
+    expect(await sentPeople({ offline: true })).toBeUndefined();
+  });
 });

@@ -128,10 +128,11 @@ them.
 - **Disabled, blank, malformed and duplicated rows never reach a request.**
   `normalizeCustomHeaders` is the single gate.
 - **Some requests drop them when a redirect leads to another server.** On
-  Android: API calls, `fetch`, images, downloads and both ExoPlayer paths; the
-  session WebSocket does not follow such a redirect, and ExoPlayer follows none
-  from https to http. On iOS and tvOS: API calls, `fetch`, images, trickplay,
-  the lock screen artwork and the home carousel.
+  Android: API calls, `fetch`, images, downloads, both ExoPlayer paths and what
+  MPV plays through `HeaderRelay`; the session WebSocket does not follow such a
+  redirect, and ExoPlayer follows none from https to http. On iOS and tvOS: API
+  calls, `fetch`, images, trickplay, the lock screen artwork and the home
+  carousel.
   - Another server is another host or port than the address first asked, or http
     when that address is https. Each scheme's default port counts as none.
     `http://host` to `https://host` is the same server, `http://host:8096` to
@@ -143,8 +144,10 @@ them.
   - A server that needs the headers after such a redirect has to be entered at
     its final address. When the check of a Jellyfin address at sign-in, or of a
     Seerr address, fails, its error can name that address, but not when only
-    https became http or when that address never answered. The other checks
-    (local network address, Marlin, Streamystats) never name it.
+    https became http or when that address never answered. The sign-in names a
+    saved header it could not send first: the redirect can be the gateway's own,
+    to its sign-in page. The other checks (local network address, Marlin,
+    Streamystats) never name it.
   - In the code: `HeaderScope` is the rule (`modules/network-session`), one per
     platform. The clients of that module apply it on Android,
     `RedirectHeaderGuard` on iOS and tvOS. `File.downloadFileAsync` has a client
@@ -160,16 +163,33 @@ them.
   rule: `fetchCustomHomeSection` remembers them when it sends them, and
   anything logged under a `headers` key keeps the names only, since the
   plugin's settings are logged at every launch.
-- **Android cannot send a value outside ASCII everywhere.** OkHttp refuses it
-  for `fetch` (the sign-in check, the reachability probe), file downloads and
-  images. The session WebSocket goes without that header
-  (`withoutValuesRefusedBySocket`): the refusal would stop the app there.
+- **A header's value holds printable ASCII and tabs, its name only the letters,
+  digits and signs of an HTTP token (no space), on every platform.** OkHttp
+  throws on the rest, which stops the app when it is the session WebSocket, and
+  iOS does not send the same bytes for a request and for a video.
+  `refusedInHeaderValue` and `refusedInHeaderName` are the one rule:
+  - Every editor says which character is refused, under the field that holds it
+    (`useCustomHeaderRows`), and `savableHeaders` keeps such a row out of
+    storage: a row already saved keeps what it had.
+  - Typed with a server's address, it stops the check before anything is sent.
+  - One an earlier build saved goes on no request (`normalizeCustomHeaders`)
+    and is marked in the editors. Wherever its gateway can be the one that
+    refuses the app, the header is named (`getUnsentHeaderName`): at the
+    sign-in, when a saved account is refused, and on Home. Until it is
+    corrected, a 401 neither signs the user out nor forgets a saved account.
+  - When the check of a server's address fails with a saved header left out, its
+    last log line says so (`headerNotSent`), never which one: a secret can have
+    been pasted into the name.
 - **Local network URLs get no headers.** Headers are keyed on the remote
   address; a LAN URL reaches the server directly, bypassing the gateway.
 
 ## Known limitations
 
 - **The rule on redirects covers the requests it names, and only those.**
+- **On Android, MPV plays the server's streams through the app when custom
+  headers are set.** `MpvStreamAccess` gives it an address on the device, and
+  `HeaderRelay` (`modules/network-session`) makes the requests with the app's
+  own client. Without custom headers MPV opens the URLs themselves.
 - **MPV applies headers globally, not per URL.** They are only sent when the
   main stream is served by the Jellyfin server. If an item's stream is a remote
   URL while its external subtitles are on Jellyfin, those subtitles load

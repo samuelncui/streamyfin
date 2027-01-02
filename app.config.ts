@@ -3,6 +3,7 @@
 import "tsx/cjs";
 import { execFileSync } from "node:child_process";
 import type { ConfigContext, ExpoConfig } from "expo/config";
+import { iosPermissionLocales } from "./plugins/iosPermissionLocales";
 import type { WithCastOptions } from "./plugins/withCast";
 
 // Build metadata, injected into `extra.build` and read at runtime via
@@ -90,6 +91,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     // pre-draw gate freezes the launcher while Hermes boots. Paint a branded
     // windowBackground immediately and hand off to TVLaunchCover in JS.
     config.plugins?.push("./plugins/withAndroidTVLaunchBackground.ts");
+
+    // Google Play hides the app from TVs that lack hardware it seems to need.
+    config.plugins?.push("./plugins/withAndroidTVHardwareFeatures.ts");
   }
 
   // Sentry source-map/dSYM upload needs SENTRY_AUTH_TOKEN; without it the
@@ -113,6 +117,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   }
 
   config.extra = { ...config.extra, build: buildMeta };
+
+  // The permission alerts of iOS, which reads them from the app and not from JS.
+  config.locales = { ...config.locales, ...iosPermissionLocales() };
 
   // A repack (scripts/ci) passes the build number of the IPA it starts from:
   // repack-app writes the config's, or "1", into the app and its extensions,

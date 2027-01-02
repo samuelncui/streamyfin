@@ -2,6 +2,7 @@ jest.mock("./log", () => ({ logAndCaptureError: jest.fn() }));
 
 import * as SecureStore from "expo-secure-store";
 
+import { ACCOUNT_REMOVAL_WAIT_MS } from "@/constants/Jellyfin";
 import { clearMmkv } from "@/test-utils/mmkv";
 import {
   clearSecureStore,
@@ -18,6 +19,7 @@ import {
   getServerCustomHeaders,
   getServerLocalConfig,
   makeServerHeadersReadableWhileLocked,
+  removeSavedAccount,
   removeServerFromList,
   renameSavedServer,
   type ServerCredential,
@@ -393,6 +395,179 @@ describe("renameSavedServer", () => {
     ).toMatchObject({ token: "token-x" });
   });
 
+  // "Forgot PIN?" with a keychain that takes its time, while the launch or a
+  // sign-in moves the server off its old address.
+  test.each<["before" | "after"]>([["before"], ["after"]])(
+    "does not bring back an account whose removal started just %s the move",
+    async (order) => {
+      await saved("a");
+      await saved("b");
+      await saveSeerrPassword(OLD, "a", "hunter2");
+      const slowly =
+        <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+        async (...args: A) => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return call(...args);
+        };
+      const { getItemAsync, setItemAsync, deleteItemAsync } = SecureStore;
+      jest
+        .spyOn(SecureStore, "getItemAsync")
+        .mockImplementation(slowly(getItemAsync));
+      jest
+        .spyOn(SecureStore, "setItemAsync")
+        .mockImplementation(slowly(setItemAsync));
+      jest
+        .spyOn(SecureStore, "deleteItemAsync")
+        .mockImplementation(slowly(deleteItemAsync));
+
+      if (order === "before") {
+        const removed = removeSavedAccount(OLD, "a");
+        await Promise.all([removed, renameSavedServer(OLD, NEW)]);
+      } else {
+        const moved = renameSavedServer(OLD, NEW);
+        await Promise.all([moved, removeSavedAccount(OLD, "a")]);
+      }
+      jest.restoreAllMocks();
+
+      expect({
+        listed: getPreviousServers().map(({ address, accounts }) => [
+          address,
+          accounts.map((account) => account.userId),
+        ]),
+        token: (await getAccountCredential(NEW, "a"))?.token,
+        seerrPassword: await getSeerrPassword(NEW, "a"),
+      }).toEqual({
+        listed: [[NEW, ["b"]]],
+        token: undefined,
+        seerrPassword: null,
+      });
+    },
+  );
+
+  // A page opened before the move still asks for the old address, and opening
+  // the sign-in form from there lists that one again, with no account.
+  test.each<[string, () => void]>([
+    ["left", () => {}],
+    ["left and that was added again", () => addServerToList(OLD)],
+  ])(
+    "removes an account asked for under the address its server %s",
+    async (_case, before) => {
+      await saved("a");
+      await renameSavedServer(OLD, NEW);
+      before();
+
+      expect(await removeSavedAccount(OLD, "a")).toMatchObject({
+        serverUrl: NEW,
+        token: "token-a",
+      });
+
+      expect(getPreviousServers().flatMap(({ accounts }) => accounts)).toEqual(
+        [],
+      );
+      expect(await getAccountCredential(NEW, "a")).toBeNull();
+    },
+  );
+
+  // The accounts sheet on phones keeps a removed account until it is opened
+  // again. The same user can be saved at the root too, as another entry.
+  test("leaves the account saved at the root when the one under the prefix is removed twice", async () => {
+    // A server no test here moves: a move is remembered while the app runs.
+    const ROOT = "https://twice.example.com";
+    const PREFIXED = `${ROOT}/emby`;
+    await saved("a", { serverUrl: PREFIXED });
+    await saved("a", { serverUrl: ROOT, token: "token-root" });
+
+    await removeSavedAccount(PREFIXED, "a");
+    expect(await removeSavedAccount(PREFIXED, "a")).toBeNull();
+
+    expect(await getAccountCredential(PREFIXED, "a")).toBeNull();
+    expect(await getAccountCredential(ROOT, "a")).toMatchObject({
+      token: "token-root",
+    });
+    expect(
+      getPreviousServers().map(({ address, accounts }) => [
+        address,
+        accounts.length,
+      ]),
+    ).toEqual([
+      [PREFIXED, 0],
+      [ROOT, 1],
+    ]);
+  });
+
+  // Unlike a removal the user asked for, one that only found no credential
+  // under the old address must not reach the account at the new one.
+  test("keeps an account a sign-in did not find under the address its server left", async () => {
+    await saved("a");
+    await renameSavedServer(OLD, NEW);
+
+    expect(await getCredentialOrForgetAccount(OLD, "a")).toBeNull();
+
+    expect(await getAccountCredential(NEW, "a")).toMatchObject({
+      token: "token-a",
+    });
+    expect(getPreviousServers()[0].accounts).toHaveLength(1);
+  });
+
+  test("does not hold the move for good when the keychain never answers a removal", async () => {
+    await saved("a");
+    await saved("b");
+    jest.useFakeTimers();
+    try {
+      jest
+        .spyOn(SecureStore, "deleteItemAsync")
+        .mockImplementationOnce(() => new Promise(() => {}));
+      void removeSavedAccount(OLD, "a");
+      const moved = renameSavedServer(OLD, NEW);
+
+      await jest.advanceTimersByTimeAsync(ACCOUNT_REMOVAL_WAIT_MS - 1);
+      expect(addresses()).toEqual([OLD]);
+      await jest.advanceTimersByTimeAsync(1);
+      await moved;
+    } finally {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    }
+
+    expect(addresses()).toEqual([NEW]);
+  });
+
+  // The time spent behind a removal that never ends is not the next one's.
+  test("waits for a removal that itself had to wait", async () => {
+    await saved("a");
+    await saved("b");
+    await saved("c");
+    const remove = SecureStore.deleteItemAsync;
+    const firstDelete = new Map<string, () => Promise<unknown>>([
+      [credentialKey(OLD, "a"), () => new Promise(() => {})],
+      [credentialKey(OLD, "b"), () => new Promise((r) => setTimeout(r, 5000))],
+    ]);
+    jest.useFakeTimers();
+    try {
+      jest
+        .spyOn(SecureStore, "deleteItemAsync")
+        .mockImplementation(async (key) => {
+          const wait = firstDelete.get(key);
+          firstDelete.delete(key);
+          await wait?.();
+          await remove(key);
+        });
+      void removeSavedAccount(OLD, "a");
+      void removeSavedAccount(OLD, "b");
+      const moved = renameSavedServer(OLD, NEW);
+      await jest.advanceTimersByTimeAsync(2 * ACCOUNT_REMOVAL_WAIT_MS);
+      await moved;
+    } finally {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    }
+
+    expect(
+      getPreviousServers()[0].accounts.map((account) => account.userId),
+    ).toEqual(["a", "c"]);
+    expect(await getAccountCredential(NEW, "b")).toBeNull();
+  });
+
   test("does nothing for an address nothing is saved under", async () => {
     await saveAccountCredential({ ...credential("a"), serverUrl: NEW });
     const before = getPreviousServers();
@@ -508,5 +683,101 @@ describe("makeServerHeadersReadableWhileLocked", () => {
 
     expect(secretOnALockedPhone()).toBe("secret");
     expect(secureStoreValues.size).toBe(2);
+  });
+});
+
+describe("a header holding a character that cannot be sent", () => {
+  const OLD = "https://jellyfin.example.com/emby";
+  const NEW = "https://jellyfin.example.com";
+
+  const plain = { key: "X-Plain", value: "abc", enabled: true };
+  const accent = { key: "X-Accent", value: "clé", enabled: true };
+  const saved = () =>
+    getServerCustomHeaders(OLD).map(({ key, value, enabled }) => ({
+      key,
+      value,
+      enabled,
+    }));
+  /** What a build that took any character left on the device. */
+  const storeAccent = () => {
+    updateServerCustomHeaders(OLD, [plain, { ...accent, value: "cle" }]);
+    const [, { secureValueKey }] = getServerCustomHeaders(OLD);
+    secureStoreValues.set(secureValueKey as string, "clé");
+  };
+
+  test("is not saved, and the others are", () => {
+    updateServerCustomHeaders(OLD, [accent, plain]);
+    expect(saved()).toEqual([plain]);
+  });
+
+  test("leaves the value saved before it", () => {
+    updateServerCustomHeaders(OLD, [plain]);
+    const [row] = getServerCustomHeaders(OLD);
+
+    updateServerCustomHeaders(OLD, [{ ...row, value: "clé" }]);
+    expect(saved()).toEqual([plain]);
+  });
+
+  // An editor still open holds a row it added without its key.
+  test.each([
+    ["its value", { value: "clé" }],
+    ["its name", { key: "X-Plainé" }],
+    ["both", { key: "X-Plainé", value: "changed" }],
+  ])("leaves a row just added as it was saved: %s", (_what, typed) => {
+    const added = { ...plain, rowId: "row-1" };
+    updateServerCustomHeaders(OLD, [added]);
+
+    updateServerCustomHeaders(OLD, [{ ...added, ...typed }]);
+    expect(saved()).toEqual([plain]);
+
+    // Corrected: the same row, not one more.
+    updateServerCustomHeaders(OLD, [{ ...added, key: "X-Fixed" }]);
+    expect(saved()).toEqual([{ ...plain, key: "X-Fixed" }]);
+    expect(storage.getString("previousServers")).not.toContain("row-1");
+  });
+
+  test("is not mistaken for a saved one of the same name", () => {
+    updateServerCustomHeaders(OLD, [plain]);
+    const rows = getServerCustomHeaders(OLD);
+
+    updateServerCustomHeaders(OLD, [
+      ...rows,
+      { ...plain, value: "clé", rowId: "row-2" },
+    ]);
+    expect(saved()).toEqual([plain]);
+  });
+
+  test("leaves the name and the value saved together", () => {
+    updateServerCustomHeaders(OLD, [plain]);
+    const [row] = getServerCustomHeaders(OLD);
+
+    updateServerCustomHeaders(OLD, [
+      { ...row, key: "X-Plainé", value: "changed", enabled: false },
+    ]);
+    // Turned off all the same.
+    expect(saved()).toEqual([{ ...plain, enabled: false }]);
+
+    updateServerCustomHeaders(OLD, [{ ...row, key: "X-Other", value: "clé" }]);
+    expect(saved()).toEqual([plain]);
+  });
+
+  test("stays listed when an earlier build saved it, and can be turned off", () => {
+    storeAccent();
+    const rows = getServerCustomHeaders(OLD);
+
+    updateServerCustomHeaders(OLD, rows);
+    expect(saved()).toEqual([plain, accent]);
+
+    updateServerCustomHeaders(OLD, [rows[0], { ...rows[1], enabled: false }]);
+    expect(saved()).toEqual([plain, { ...accent, enabled: false }]);
+  });
+
+  test("follows its server to a new address, to be corrected there", async () => {
+    storeAccent();
+    await renameSavedServer(OLD, NEW);
+    expect(getServerCustomHeaders(NEW)).toEqual([
+      expect.objectContaining(plain),
+      expect.objectContaining(accent),
+    ]);
   });
 });

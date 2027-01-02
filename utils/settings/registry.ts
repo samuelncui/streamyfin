@@ -1082,7 +1082,7 @@ export const SETTINGS_REGISTRY: SettingsRegistry = {
       },
       {
         value: "default",
-        labelKey: "home.settings.appearance.display_size_default",
+        labelKey: "home.settings.appearance.display_size_medium",
       },
       {
         value: "large",
@@ -1563,7 +1563,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
     key: "enableH265ForChromecast",
     default: false,
     reason:
-      "0.56 casts through Jellyfin's own receiver; 0.55 still builds its Chromecast profile from it",
+      "0.56 casts through Streamyfin's own receiver; 0.55 still builds its Chromecast profile from it",
   },
   {
     key: "maxAutoPlayEpisodeCount",

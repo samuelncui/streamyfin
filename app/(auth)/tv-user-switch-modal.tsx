@@ -15,6 +15,7 @@ import { Text } from "@/components/common/Text";
 import { TVUserSwitchEntry } from "@/components/login/TVUserSwitchEntry";
 import { TVUserCard } from "@/components/tv/TVUserCard";
 import { TVSheetTiming } from "@/constants/TVSheet";
+import { useScaledTVTypography } from "@/constants/TVTypography";
 import useRouter from "@/hooks/useAppRouter";
 import { useTVBackPress } from "@/hooks/useTVBackPress";
 import { userAtom } from "@/utils/atoms/api";
@@ -27,21 +28,42 @@ import { requestTVFocus } from "@/utils/requestTVFocus";
 import type { SavedServerAccount } from "@/utils/secureCredentials";
 import { store } from "@/utils/store";
 import { createSubmission } from "@/utils/submission";
+import { isRemovingAccount } from "@/utils/tvAccountRemoval";
 
 // Specs: hooks/useTVUserSwitchModal.test.tsx and, for its steps on Apple TV,
 // hooks/useTVUserSwitchEntry.test.tsx. They cannot sit next to this file, Expo
 // Router turns everything under app/ into a route.
 export default function TVUserSwitchModalPage() {
   const { t } = useTranslation();
+  const typography = useScaledTVTypography();
   const router = useRouter();
   const modalState = useAtomValue(tvUserSwitchModalAtom);
   const userId = useAtomValue(userAtom)?.Id;
 
   const [isReady, setIsReady] = useState(false);
   const entry = useAtomValue(tvUserSwitchEntryAtom);
-  // The card the focus comes back to once its step is gone, on Apple TV.
-  const [focusIndex, setFocusIndex] = useState(0);
+  // The card the focus comes back to once its step is gone, on Apple TV, then
+  // those after it: "Forgot PIN?" can take it away, and others before it.
+  const [focusOrder, setFocusOrder] = useState<string[]>([]);
   const focusCardRef = useRef<ViewInstance>(null);
+  const accounts = modalState?.accounts;
+  const focusedId = focusOrder.find((id) =>
+    accounts?.some(({ userId }) => userId === id),
+  );
+  // None of them left: the last card. None opened yet: the first.
+  const focusedCard = focusedId
+    ? (accounts ?? []).findIndex(({ userId }) => userId === focusedId)
+    : focusOrder.length > 0
+      ? (accounts?.length ?? 1) - 1
+      : 0;
+  // Apple TV drops a focus request made inside a modal route, and gives the
+  // focus of a card that went to the first one left. Until the right card has
+  // it, no other can take it.
+  const [focusedUserId, setFocusedUserId] = useState<string>();
+  const isFocusedCardGone =
+    Platform.OS === "ios" &&
+    focusedUserId !== undefined &&
+    !accounts?.some(({ userId }) => userId === focusedUserId);
 
   const overlayOpacity = useRef(new Animated.Value(0)).current;
   const sheetTranslateY = useRef(new Animated.Value(200)).current;
@@ -85,7 +107,9 @@ export default function TVUserSwitchModalPage() {
     };
   }, [overlayOpacity, sheetTranslateY, submission]);
 
-  // Request focus on the card when ready
+  // Request focus on the card when ready, and again once one has gone: the
+  // focus was on it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies(accounts): asks for the focus again once a card has gone
   useEffect(() => {
     if (isReady && !entry && focusCardRef.current) {
       const timer = setTimeout(() => {
@@ -93,7 +117,7 @@ export default function TVUserSwitchModalPage() {
       }, TVSheetTiming.focusDelayMs);
       return () => clearTimeout(timer);
     }
-  }, [isReady, entry]);
+  }, [isReady, entry, accounts]);
 
   const close = useCallback(
     (account?: SavedServerAccount) => {
@@ -115,6 +139,13 @@ export default function TVUserSwitchModalPage() {
     if (modalState && userId && userId !== modalState.currentUserId) close();
   }, [modalState, userId, close]);
 
+  // Every other account was forgotten: nobody is left to switch to.
+  useEffect(() => {
+    if (!modalState || entry) return;
+    const { accounts, currentUserId } = modalState;
+    if (accounts.every(({ userId }) => userId === currentUserId)) close();
+  }, [modalState, entry, close]);
+
   const handleBack = () => {
     // A PIN check can finish after Back, even after another card opens.
     if (entry) leaveTVUserSwitchEntry();
@@ -124,6 +155,8 @@ export default function TVUserSwitchModalPage() {
   useTVBackPress(handleBack, [entry, close]);
 
   const handleSelect = (account: SavedServerAccount, index: number) => {
+    if (!modalState) return;
+    if (isRemovingAccount(modalState.serverUrl, account.userId)) return;
     if (account.securityType === "none") {
       close(account);
       return;
@@ -137,7 +170,9 @@ export default function TVUserSwitchModalPage() {
     // Menu closes the top route whole on Apple TV, without asking JavaScript,
     // so the step takes a route of its own over this one.
     if (Platform.OS === "ios") {
-      setFocusIndex(index);
+      setFocusOrder(
+        modalState.accounts.slice(index).map(({ userId }) => userId),
+      );
       router.push("/(auth)/tv-user-switch-entry-modal");
     }
   };
@@ -170,10 +205,12 @@ export default function TVUserSwitchModalPage() {
             trapFocusRight
             style={styles.content}
           >
-            <Text style={styles.title}>
+            <Text style={[styles.title, { fontSize: typography.callout }]}>
               {t("home.settings.switch_user.title")}
             </Text>
-            <Text style={styles.subtitle}>{modalState.serverName}</Text>
+            <Text style={[styles.subtitle, { fontSize: typography.callout }]}>
+              {modalState.serverName}
+            </Text>
             {isReady && (
               <ScrollView
                 horizontal
@@ -186,11 +223,13 @@ export default function TVUserSwitchModalPage() {
                   return (
                     <TVUserCard
                       key={account.userId}
-                      ref={index === focusIndex ? focusCardRef : undefined}
+                      ref={index === focusedCard ? focusCardRef : undefined}
                       username={account.username}
                       securityType={account.securityType}
-                      hasTVPreferredFocus={index === focusIndex}
+                      hasTVPreferredFocus={index === focusedCard}
                       isCurrent={isCurrent}
+                      focusable={!isFocusedCardGone || index === focusedCard}
+                      onFocus={() => setFocusedUserId(account.userId)}
                       onPress={() => handleSelect(account, index)}
                     />
                   );
@@ -224,7 +263,6 @@ const styles = StyleSheet.create({
     overflow: "visible",
   },
   title: {
-    fontSize: 18,
     fontWeight: "500",
     color: "rgba(255,255,255,0.6)",
     marginBottom: 4,
@@ -233,7 +271,6 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
   subtitle: {
-    fontSize: 14,
     color: "rgba(255,255,255,0.4)",
     marginBottom: 16,
     paddingHorizontal: 48,

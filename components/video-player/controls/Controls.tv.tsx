@@ -2,13 +2,16 @@ import type {
   BaseItemDto,
   MediaSourceInfo,
 } from "@jellyfin/sdk/lib/generated-client";
+import { deactivateKeepAwake } from "expo-keep-awake";
 import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { useAtomValue } from "jotai";
 import {
   type FC,
   memo,
+  type Ref,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -43,6 +46,7 @@ import {
 import { NEXT_EPISODE_COUNTDOWN_MS } from "@/constants/Playback";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 import useRouter from "@/hooks/useAppRouter";
+import { useIsAppAway } from "@/hooks/useIsAppAway";
 import { useMediaSegments } from "@/hooks/useMediaSegments";
 import { useSafeAreaInsets } from "@/hooks/useSafeAreaInsets";
 import type { SegmentType } from "@/hooks/useSegmentSkipper";
@@ -52,6 +56,7 @@ import { useTVOptionModal } from "@/hooks/useTVOptionModal";
 import { useTVSubtitleModal } from "@/hooks/useTVSubtitleModal";
 import type { TechnicalInfo } from "@/modules/mpv-player";
 import type { DownloadedItem } from "@/providers/Downloads/types";
+import { useInactivity } from "@/providers/InactivityProvider";
 import { apiAtom } from "@/providers/JellyfinProvider";
 import { useOfflineMode } from "@/providers/OfflineModeProvider";
 import { useSettings } from "@/utils/atoms/settings";
@@ -77,6 +82,10 @@ import { streamLanguageName } from "@/utils/jellyfin/trackLabel";
 import { requestTVFocus } from "@/utils/requestTVFocus";
 import { useSegments } from "@/utils/segments";
 import { rememberSeriesTrackFromRow } from "@/utils/seriesTrackMemory";
+import {
+  recordStillWatchingAutoplay,
+  resetStillWatchingSession,
+} from "@/utils/stillWatching";
 import { SUBTITLES_OFF } from "@/utils/subtitles/subtitleIndex";
 import {
   buildAudioMenu,
@@ -88,6 +97,7 @@ import { CONTROLS_CONSTANTS } from "./constants";
 import { useVideoContext } from "./contexts/VideoContext";
 import { useChapterNavigation } from "./hooks/useChapterNavigation";
 import { useRemoteControl } from "./hooks/useRemoteControl";
+import { useStillWatchingPrompt } from "./hooks/useStillWatchingPrompt";
 import { useVideoTime } from "./hooks/useVideoTime";
 import { SegmentSkippedNotice } from "./SegmentSkippedNotice";
 import { TechnicalInfoOverlay } from "./TechnicalInfoOverlay";
@@ -99,13 +109,24 @@ import { useControlsTimeout } from "./useControlsTimeout";
 interface Props {
   item: BaseItemDto;
   isPlaying: boolean;
+  /** Paused by the viewer: the end does not start the next episode. */
+  staysPaused?: boolean;
+  /** The item played to its end and its file is closed. Only iOS says so. */
+  hasEnded?: boolean;
   isSeeking: SharedValue<boolean>;
   cacheProgress: SharedValue<number>;
   progress: SharedValue<number>;
   isBuffering?: boolean;
   showControls: boolean;
   togglePlay: () => void;
+  /** Filled with whether "Still watching?" is up: only its answer plays on. */
+  isAskingRef?: Ref<boolean>;
+  setPlayback?: (playing: boolean) => void;
+  /** OK on the play button. Left out, it toggles. */
+  onPlayButtonPress?: () => void;
   setShowControls: (shown: boolean) => void;
+  /** Filled with what a Menu press does when the Apple TV's video view takes it. */
+  menuPressRef?: Ref<() => void>;
   mediaSource?: MediaSourceInfo | null;
   seek: (ticks: number) => void;
   play: () => void;
@@ -119,6 +140,7 @@ interface Props {
   isMuted?: boolean;
   /** Toggles the player's own mute; omit to hide the control. */
   onToggleMute?: () => void;
+  playbackSpeed?: number;
   previousItem?: BaseItemDto | null;
   nextItem?: BaseItemDto | null;
   goToPreviousItem?: () => void;
@@ -234,19 +256,44 @@ const TVTrickplayBubblePositioned: FC<TVTrickplayBubbleProps> = memo(
   },
 );
 
+/**
+ * Asks for the focus over a few frames: a single request races the native focus
+ * engine as views come and go, and is now and then ignored. Returns the cleanup.
+ */
+const keepRequestingTVFocus = (view: () => ViewInstance | null) => {
+  let raf = 0;
+  let attempts = 0;
+  const ask = () => {
+    requestTVFocus(view());
+    attempts += 1;
+    if (attempts < 5) raf = requestAnimationFrame(ask);
+  };
+  const timeout = setTimeout(ask, 50);
+  return () => {
+    clearTimeout(timeout);
+    cancelAnimationFrame(raf);
+  };
+};
+
 export const Controls: FC<Props> = ({
   item,
   seek,
   play: _play,
-  pause: _pause,
+  pause,
   togglePlay,
+  isAskingRef,
+  setPlayback,
+  onPlayButtonPress = togglePlay,
   isPlaying,
+  staysPaused,
+  hasEnded,
   isSeeking,
   progress,
   cacheProgress,
   isBuffering,
   showControls,
   setShowControls,
+  menuPressRef,
   mediaSource,
   audioIndex,
   subtitleIndex,
@@ -255,6 +302,7 @@ export const Controls: FC<Props> = ({
   onBitrateChange,
   isMuted,
   onToggleMute,
+  playbackSpeed,
   previousItem,
   nextItem,
   goToPreviousItem,
@@ -315,6 +363,15 @@ export const Controls: FC<Props> = ({
   // Track if play button should have focus (when showing controls via up/down D-pad)
   const [focusPlayButton, setFocusPlayButton] = useState(false);
 
+  // The player opens with its controls up. Until the first key, the focus goes
+  // to the skip or next episode card on screen, else to play. Left to itself,
+  // Android gives it to the first button that turns focusable: "next episode",
+  // once that episode is known. Before that nothing has it, and Android gives a
+  // key to the focused view only: a Pause pressed while the film loads was lost.
+  const [isOpening, setIsOpening] = useState(showControls);
+  const playTakesFocus = focusPlayButton || isOpening;
+  const cardTakesFocus = !showControls || isOpening;
+
   // State for progress bar focus and focus guide refs
   const [isProgressBarFocused, setIsProgressBarFocused] = useState(false);
   const [playButtonRef, setPlayButtonRef] = useState<ViewInstance | null>(null);
@@ -348,7 +405,7 @@ export const Controls: FC<Props> = ({
         isTranscoding: Boolean(mediaSource?.TranscodingUrl),
         formatLabel: (s) =>
           s.DisplayTitle ||
-          `${streamLanguageName(s) || "Unknown"} (${s.Codec})`,
+          `${streamLanguageName(s) || t("home.settings.subtitles.unknown_language")} (${s.Codec})`,
         originalLabel: t("common.original_audio"),
       }).map((row) => ({
         label: row.label,
@@ -371,8 +428,15 @@ export const Controls: FC<Props> = ({
   // bitrateValue route param, so selection matching is a plain string compare.
   // A route that names none plays at the default quality, marked as such.
   const bitrateOptions: TVOptionItem<string>[] = useMemo(
-    () => playerQualityOptions(t, bitrateValue, settings.defaultBitrate, item),
-    [bitrateValue, settings.defaultBitrate, t, item],
+    () =>
+      playerQualityOptions(
+        t,
+        bitrateValue,
+        settings.defaultBitrate,
+        item,
+        mediaSource,
+      ),
+    [bitrateValue, settings.defaultBitrate, t, item, mediaSource],
   );
 
   const handleBitrateChange = useCallback(
@@ -397,7 +461,7 @@ export const Controls: FC<Props> = ({
         isTranscoding: Boolean(mediaSource?.TranscodingUrl),
         formatLabel: (s) =>
           s.DisplayTitle ||
-          `${streamLanguageName(s) || "Unknown"} (${s.Codec})`,
+          `${streamLanguageName(s) || t("home.settings.subtitles.unknown_language")} (${s.Codec})`,
       })
         .filter((row) => row.kind !== "off")
         .map((row) => ({
@@ -501,7 +565,7 @@ export const Controls: FC<Props> = ({
   // no per-second state updates re-render this tree while the controls are
   // hidden — the countdown/still-watching window near the media end is what
   // liveNearEndMs keeps live.
-  const { remainingTime } = useVideoTime({
+  const { currentTime, remainingTime } = useVideoTime({
     progress,
     max,
     isSeeking,
@@ -562,32 +626,75 @@ export const Controls: FC<Props> = ({
       ? "intro"
       : (activeSegment.type.toLowerCase() as Lowercase<SegmentType>);
 
+  const {
+    stillWatchingVisible,
+    holdsAutoplay,
+    willShowNextEpisode,
+    isAtEnd,
+    isInLastMoments,
+    disarmStillWatching,
+  } = useStillWatchingPrompt({
+    item,
+    nextItem,
+    progress,
+    max,
+    maxMs,
+    currentTime,
+    remainingTime,
+    isOutroActive,
+    hasEnded,
+    playbackSpeed,
+    staysPaused,
+    pause,
+  });
+
+  // Live TV detection - check for both Program (when playing from guide) and TvChannel (when playing from channels)
+  const isLiveTV = isLiveTvItem(item);
+
+  // Every sheet the player opens is a route above it, so the player loses the
+  // navigation focus for exactly as long as one is up.
+  const isPlayerFocused = useIsFocused();
+
+  // The video holds the TV's inactivity sign-out off, and mpv on Apple TV
+  // reaches the end without the pause event that lets go of it. A channel goes
+  // on past the runtime of its programme. An open sheet holds the next episode.
+  const { pauseInactivityTimer, resumeInactivityTimer } = useInactivity();
+  const staysAtEnd =
+    isInLastMoments && (!willShowNextEpisode || !isPlayerFocused) && !isLiveTV;
+  const endLetGoRef = useRef(false);
+  useEffect(() => {
+    if (staysAtEnd) {
+      endLetGoRef.current = true;
+      resumeInactivityTimer();
+    } else if (endLetGoRef.current) {
+      endLetGoRef.current = false;
+      if (isPlaying) pauseInactivityTimer();
+    }
+  }, [staysAtEnd, isPlaying]);
+
+  useImperativeHandle(isAskingRef, () => stillWatchingVisible, [
+    stillWatchingVisible,
+  ]);
+
   // Countdown logic
   const isCountdownActive = useMemo(() => {
     // An episode has a next item when the series does; anything else only
     // when a play queue holds it, and a queue continues whatever it plays.
-    if (!nextItem) return false;
+    if (!willShowNextEpisode) return false;
     return remainingTime > 0 && remainingTime <= NEXT_EPISODE_COUNTDOWN_MS;
-  }, [nextItem, remainingTime]);
+  }, [willShowNextEpisode, remainingTime]);
 
+  // One card at a time, mounted only while it is up: a card that stayed mounted
+  // would come back looking focused, as no blur reaches a view that is gone.
+  const isSkipCardVisible = showSkipButton && !isCountdownActive;
+  // Shown when there's content after the credits, OR no next episode card to come
+  const isSkipCreditsCardVisible =
+    showSkipCreditButton &&
+    (hasContentAfterCredits || !willShowNextEpisode) &&
+    !isCountdownActive;
   // Simple boolean - when skip cards or countdown are visible, they have focus
-  const isSkipOrCountdownVisible = useMemo(() => {
-    const skipIntroVisible = showSkipButton && !isCountdownActive;
-    const skipCreditsVisible =
-      showSkipCreditButton &&
-      (hasContentAfterCredits || !nextItem) &&
-      !isCountdownActive;
-    return skipIntroVisible || skipCreditsVisible || isCountdownActive;
-  }, [
-    showSkipButton,
-    showSkipCreditButton,
-    hasContentAfterCredits,
-    nextItem,
-    isCountdownActive,
-  ]);
-
-  // Live TV detection - check for both Program (when playing from guide) and TvChannel (when playing from channels)
-  const isLiveTV = isLiveTvItem(item);
+  const isSkipOrCountdownVisible =
+    isSkipCardVisible || isSkipCreditsCardVisible || isCountdownActive;
 
   // For live TV, determine if we're at the live edge (within 5 seconds of max)
   const LIVE_EDGE_THRESHOLD = 5000; // 5 seconds in ms
@@ -943,6 +1050,9 @@ export const Controls: FC<Props> = ({
     }
   }, []);
 
+  // A held arrow is released on the next player, which can't stop this one.
+  useEffect(() => clearContinuousSeekInterval, [clearContinuousSeekInterval]);
+
   const stopContinuousSeeking = useCallback(() => {
     clearContinuousSeekInterval();
     seekAccelerationRef.current = 1;
@@ -1066,14 +1176,24 @@ export const Controls: FC<Props> = ({
 
   // Callback for up/down D-pad - show controls with play button focused
   const handleVerticalDpad = useCallback(() => {
-    if (isSkipOrCountdownVisible) return; // Skip/countdown has focus, don't show controls
+    // Skip/countdown has focus, don't show controls. Skip Credits stays up to
+    // the end when no next episode card is to come, and Next is in the controls.
+    if (isSkipOrCountdownVisible && (willShowNextEpisode || !isOutroActive)) {
+      return;
+    }
     setFocusPlayButton(true);
     setShowControls(true);
-  }, [setShowControls, isSkipOrCountdownVisible]);
+  }, [
+    setShowControls,
+    isSkipOrCountdownVisible,
+    willShowNextEpisode,
+    isOutroActive,
+  ]);
 
   const hideControls = useCallback(() => {
     setShowControls(false);
     setFocusPlayButton(false);
+    setIsOpening(false);
     // Reset so the next re-show focuses the play button. lastOpenedModal only
     // exists to restore focus to the audio/subtitle/techInfo button right
     // after returning from that sheet; once the controls have hidden, that
@@ -1091,26 +1211,9 @@ export const Controls: FC<Props> = ({
   // NOTE: must be requestTVFocus(), not focus() — on react-native-tvos,
   // View.focus() is a silent no-op unless the enableImperativeFocus feature
   // flag is set (it only dispatches for TextInputs by default).
-  // A single call races the fade-out/native focus engine and occasionally
-  // no-ops, so retry across a few frames until it takes.
   useEffect(() => {
     if (!showControls && !isSkipOrCountdownVisible) {
-      let raf = 0;
-      let attempts = 0;
-      const tryFocus = () => {
-        requestTVFocus(focusOverlayRef.current);
-        attempts += 1;
-        // ~5 frames of retries; harmless since nothing else is focusable
-        // while the controls are hidden.
-        if (attempts < 5) {
-          raf = requestAnimationFrame(tryFocus);
-        }
-      };
-      const t = setTimeout(tryFocus, 50);
-      return () => {
-        clearTimeout(t);
-        if (raf) cancelAnimationFrame(raf);
-      };
+      return keepRequestingTVFocus(() => focusOverlayRef.current);
     }
   }, [showControls, isSkipOrCountdownVisible]);
 
@@ -1119,35 +1222,21 @@ export const Controls: FC<Props> = ({
   // honored on mount, and these buttons never unmount (they just toggle
   // focusable), so toggling the prop true→false doesn't re-grab focus — the
   // native engine otherwise leaves focus stranded on the invisible overlay.
-  // Mirror the hide-side steal (requestTVFocus, see note above) with the
-  // same frame-retry to beat the race.
+  // Mirror the hide-side steal (requestTVFocus, see note above).
   useEffect(() => {
     if (
       showControls &&
-      focusPlayButton &&
+      playTakesFocus &&
       !isCountdownActive &&
       lastOpenedModal === null &&
       !isSkipOrCountdownVisible &&
       playButtonRef
     ) {
-      let raf = 0;
-      let attempts = 0;
-      const tryFocus = () => {
-        requestTVFocus(playButtonRef);
-        attempts += 1;
-        if (attempts < 5) {
-          raf = requestAnimationFrame(tryFocus);
-        }
-      };
-      const t = setTimeout(tryFocus, 50);
-      return () => {
-        clearTimeout(t);
-        if (raf) cancelAnimationFrame(raf);
-      };
+      return keepRequestingTVFocus(() => playButtonRef);
     }
   }, [
     showControls,
-    focusPlayButton,
+    playTakesFocus,
     isCountdownActive,
     lastOpenedModal,
     isSkipOrCountdownVisible,
@@ -1168,15 +1257,35 @@ export const Controls: FC<Props> = ({
     setIsExiting(false);
   }, []);
 
-  // Every sheet the player opens is a route above it, so the player loses the
-  // navigation focus for exactly as long as one is up.
-  const isPlayerFocused = useIsFocused();
+  // A card is asked for by hand too, like play and the overlay above. Its
+  // hasTVPreferredFocus works the first time only: a card that comes back is
+  // drawn in a recycled native view, which still holds the prop and so sees no
+  // change to act on. Not under a sheet, which has the focus.
+  const cardRef = skipSegmentRef ?? nextEpisodeRef;
+  useEffect(() => {
+    if (cardTakesFocus && isPlayerFocused && cardRef) {
+      return keepRequestingTVFocus(() => cardRef);
+    }
+  }, [cardTakesFocus, isPlayerFocused, cardRef]);
 
-  const { isSliding: isRemoteSliding } = useRemoteControl({
+  // A card that goes with the focus leaves the viewer on no button. As on
+  // opening, play has it until the next key, or the card if it comes back.
+  const isCardFocusedRef = useRef(false);
+  const handleCardFocusChange = useCallback((focused: boolean) => {
+    isCardFocusedRef.current = focused;
+  }, []);
+  useEffect(() => {
+    if (!isCardFocusedRef.current) return;
+    isCardFocusedRef.current = false;
+    if (showControls) setIsOpening(true);
+  }, [cardRef]);
+
+  const { isSliding: isRemoteSliding, requestExit } = useRemoteControl({
     showControls: showControls,
     disableSeeking: !isPlayerFocused,
     toggleControls,
     togglePlay,
+    setPlayback,
     isProgressBarFocused,
     onSeekLeft: handleProgressSeekLeft,
     onSeekRight: handleProgressSeekRight,
@@ -1188,6 +1297,7 @@ export const Controls: FC<Props> = ({
     onLongSeekStop: stopContinuousSeeking,
     onVerticalDpad: handleVerticalDpad,
     onHideControls: hideControls,
+    menuPressRef,
     onBack: handleBack,
     onWillExit: handleWillExit,
     onCancelExit: handleCancelExit,
@@ -1203,19 +1313,24 @@ export const Controls: FC<Props> = ({
     disabled: false,
   });
 
-  controlsInteractionRef.current = handleControlsInteraction;
+  controlsInteractionRef.current = () => {
+    setIsOpening(false);
+    handleControlsInteraction();
+  };
 
   const handlePlayPauseButton = useCallback(() => {
-    togglePlay();
+    onPlayButtonPress();
     controlsInteractionRef.current();
-  }, [togglePlay]);
+  }, [onPlayButtonPress]);
 
   const handleToggleMuteButton = useCallback(() => {
     onToggleMute?.();
     controlsInteractionRef.current();
   }, [onToggleMute]);
 
+  // An episode picked by hand starts a new "Still watching?" session.
   const handlePreviousItem = useCallback(() => {
+    resetStillWatchingSession();
     if (goToPreviousItem) {
       goToPreviousItem();
     }
@@ -1223,6 +1338,7 @@ export const Controls: FC<Props> = ({
   }, [goToPreviousItem]);
 
   const handleNextItemButton = useCallback(() => {
+    resetStillWatchingSession();
     if (goToNextItemProp) {
       goToNextItemProp();
     } else {
@@ -1232,10 +1348,15 @@ export const Controls: FC<Props> = ({
   }, [goToNextItemProp]);
 
   const goToNextItem = useCallback(
-    ({ isAutoPlay: _isAutoPlay }: { isAutoPlay?: boolean } = {}) => {
+    ({ isAutoPlay }: { isAutoPlay?: boolean } = {}) => {
       if (!nextItem || !settings) {
         return;
       }
+      if (isAutoPlay) {
+        if (holdsAutoplay) return;
+        recordStillWatchingAutoplay();
+      }
+      disarmStillWatching();
 
       // Use the live selection passed down from the player (currentSubtitleIndex
       // / currentAudioIndex), not the stale URL params the episode started with.
@@ -1283,15 +1404,118 @@ export const Controls: FC<Props> = ({
       router,
       offline,
       serverVersion,
+      holdsAutoplay,
+      disarmStillWatching,
     ],
   );
 
   goToNextItemRef.current = goToNextItem;
 
+  // Once per episode: the card's countdown and the end can both ask for it.
+  const autoPlayedFromRef = useRef<string | null>(null);
+  const isAppAway = useIsAppAway();
   const handleAutoPlayFinish = useCallback(() => {
-    if (exitingRef.current) return;
+    // A replace is swallowed under a sheet, and would play behind another app:
+    // the end asks again once the player is back.
+    if (!isPlayerFocused || isAppAway) return;
+    if (exitingRef.current || autoPlayedFromRef.current === item.Id) return;
+    autoPlayedFromRef.current = item.Id ?? null;
     goToNextItem({ isAutoPlay: true });
-  }, [goToNextItem]);
+  }, [goToNextItem, item.Id, isPlayerFocused, isAppAway]);
+
+  // The card counts eight seconds of its own. One that came later than that, a
+  // key having called the prompt off, would leave the episode on its last frame.
+  // mpv still sends a position after the viewer left and it paused. Apple TV sees
+  // the end while away: back in the app, the next episode waits for Play. Android
+  // TV sees it only once back, and the next episode starts by itself.
+  const endedAwayRef = useRef(false);
+  useEffect(() => {
+    if (isAppAway) endedAwayRef.current = isAtEnd;
+    else if (isPlaying || !isAtEnd) endedAwayRef.current = false;
+    if (staysPaused || endedAwayRef.current) return;
+    if (isAtEnd && willShowNextEpisode && !isExiting) handleAutoPlayFinish();
+  }, [
+    isAppAway,
+    isPlaying,
+    staysPaused,
+    isAtEnd,
+    willShowNextEpisode,
+    isExiting,
+    handleAutoPlayFinish,
+  ]);
+
+  // "Still watching?" is the shared option sheet, a route over the player.
+  // Apple TV's Menu closes a sheet without telling JavaScript, so the player
+  // back in focus with no answer is what says the viewer is done.
+  const promptRef = useRef<"asked" | "open" | "leaving" | "answered" | null>(
+    null,
+  );
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!stillWatchingVisible) return;
+    if (!isPlayerFocused) {
+      if (promptRef.current === "asked") promptRef.current = "open";
+      return;
+    }
+    // A task later: a sheet hands its choice over on a microtask once it is
+    // closed, and the router drops a push until the player's focus event, which
+    // comes after this effect.
+    const timer = setTimeout(() => {
+      if (promptRef.current === "leaving") {
+        promptRef.current = "answered";
+        handleBack();
+        return;
+      }
+      if (promptRef.current === "open") {
+        // No choice made: leaves as Back does, and asks again if cancelled.
+        promptRef.current = null;
+        requestExit();
+        return;
+      }
+      // "Stop playback?" asks first, and may leave.
+      if (promptRef.current || isExiting) return;
+      // As on the phone: mpv can reach the end without a pause event.
+      deactivateKeepAwake().catch(() => {});
+      const shown = showOptions({
+        title: t("player.still_watching"),
+        options: [
+          {
+            label: t("player.continue_watching"),
+            value: true,
+            selected: false,
+          },
+          { label: t("player.go_back"), value: false, selected: false },
+        ],
+        onSelect: (goOn) => {
+          // With the player gone, the replace would take the page behind it
+          // and leave Menu nothing to go back to.
+          if (!isMountedRef.current) return;
+          promptRef.current = goOn ? "answered" : "leaving";
+          if (goOn) handleNextItemButton();
+        },
+        cardWidth: 240,
+        deferApplyUntilDismissed: true,
+      });
+      // Another sheet came first: this asks again once that one closes.
+      if (shown) promptRef.current = "asked";
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [
+    stillWatchingVisible,
+    isPlayerFocused,
+    isExiting,
+    showOptions,
+    t,
+    handleBack,
+    requestExit,
+    handleNextItemButton,
+  ]);
 
   const handleProgressBarFocus = useCallback(
     () => setIsProgressBarFocused(true),
@@ -1318,7 +1542,15 @@ export const Controls: FC<Props> = ({
     skipCredit();
   }, [showControls, skipCredit]);
 
-  const topOverlayFocusTarget = skipSegmentRef ?? nextEpisodeRef;
+  // The skip and next episode cards sit above the buttons, whose place depends
+  // on the text around them: read from the layout.
+  const [barHeight, setBarHeight] = useState(0);
+  const [buttonsOffset, setButtonsOffset] = useState(0);
+  const cardPlacement = {
+    controlsVisible: showControls,
+    buttonsTop: barHeight - buttonsOffset,
+    buttonsRight: Math.max(insets.right, 48),
+  };
 
   return (
     <View style={styles.controlsContainer} pointerEvents='box-none'>
@@ -1361,44 +1593,43 @@ export const Controls: FC<Props> = ({
       )}
 
       {/* Generic skip card (intro / recap / commercial / preview) */}
-      <TVSkipSegmentCard
-        show={showSkipButton && !isCountdownActive}
-        onPress={handleSkipActiveCard}
-        type={activeSegmentType}
-        controlsVisible={showControls}
-        refSetter={setSkipSegmentRef}
-        hasTVPreferredFocus={!showControls}
-        playButtonRef={showControls ? playButtonRef : null}
-      />
+      {isSkipCardVisible && (
+        <TVSkipSegmentCard
+          onPress={handleSkipActiveCard}
+          type={activeSegmentType}
+          {...cardPlacement}
+          refSetter={setSkipSegmentRef}
+          hasTVPreferredFocus={cardTakesFocus}
+          onFocusChange={handleCardFocusChange}
+          playButtonRef={showControls ? playButtonRef : null}
+        />
+      )}
 
       <SegmentSkippedNotice segment={skippedNotice} />
 
-      {/* Skip credits card - show when there's content after credits, OR no next episode */}
-      <TVSkipSegmentCard
-        show={
-          showSkipCreditButton &&
-          (hasContentAfterCredits || !nextItem) &&
-          !isCountdownActive
-        }
-        onPress={handleSkipCreditsCard}
-        type='credits'
-        controlsVisible={showControls}
-        refSetter={setSkipSegmentRef}
-        hasTVPreferredFocus={!showControls}
-        playButtonRef={showControls ? playButtonRef : null}
-      />
+      {isSkipCreditsCardVisible && (
+        <TVSkipSegmentCard
+          onPress={handleSkipCreditsCard}
+          type='credits'
+          {...cardPlacement}
+          refSetter={setSkipSegmentRef}
+          hasTVPreferredFocus={cardTakesFocus}
+          onFocusChange={handleCardFocusChange}
+          playButtonRef={showControls ? playButtonRef : null}
+        />
+      )}
 
-      {nextItem && (
+      {nextItem && isCountdownActive && (
         <TVNextEpisodeCountdown
           nextItem={nextItem}
           api={api}
-          show={isCountdownActive}
           isPlaying={isPlaying && !isExiting}
           onFinish={handleAutoPlayFinish}
           onPlayNext={handleNextItemButton}
-          controlsVisible={showControls}
+          {...cardPlacement}
           refSetter={setNextEpisodeRef}
-          hasTVPreferredFocus={!showControls}
+          hasTVPreferredFocus={cardTakesFocus}
+          onFocusChange={handleCardFocusChange}
           playButtonRef={showControls ? playButtonRef : null}
         />
       )}
@@ -1492,6 +1723,8 @@ export const Controls: FC<Props> = ({
             },
           ]}
           onTouchStart={handleControlsInteraction}
+          onLayout={(e) => setBarHeight(e.nativeEvent.layout.height)}
+          testID='tv-controls-bar'
         >
           <View style={styles.metadataContainer}>
             {item?.Type === "Episode" && (
@@ -1530,14 +1763,18 @@ export const Controls: FC<Props> = ({
           </View>
 
           {/* Upward: control buttons → visible skip segment or next episode card */}
-          {topOverlayFocusTarget && (
+          {cardRef && (
             <TVFocusGuideView
-              destinations={[topOverlayFocusTarget]}
+              destinations={[cardRef]}
               style={styles.focusGuide}
             />
           )}
 
-          <View style={styles.controlButtonsRow}>
+          <View
+            style={styles.controlButtonsRow}
+            onLayout={(e) => setButtonsOffset(e.nativeEvent.layout.y)}
+            testID='tv-controls-buttons'
+          >
             <TVControlButton
               icon='play-skip-back'
               onPress={handlePreviousItem}
@@ -1561,8 +1798,8 @@ export const Controls: FC<Props> = ({
               refSetter={setPlayButtonRef}
               focusable={showControls}
               hasTVPreferredFocus={
-                !isCountdownActive &&
-                focusPlayButton &&
+                !isSkipOrCountdownVisible &&
+                playTakesFocus &&
                 lastOpenedModal === null
               }
             />

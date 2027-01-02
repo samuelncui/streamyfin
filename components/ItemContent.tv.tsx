@@ -51,13 +51,18 @@ import {
 import { useTVCast } from "@/components/tv/useTVCast";
 import type { Track } from "@/components/video-player/controls/types";
 import { Colors } from "@/constants/Colors";
-import { LOGO_HEIGHT } from "@/constants/Images";
 import {
   TV_DETAIL_EPISODE_WIDTH_RATIO,
   TV_DETAIL_HEADER_MIN_HEIGHT_RATIO,
+  TV_DETAIL_LOGO_HEIGHT,
   TV_DETAIL_POSTER_WIDTH_RATIO,
 } from "@/constants/TVDetailLayout";
-import { useScaledTVSizes } from "@/constants/TVSizes";
+import {
+  getTVDetailSidePadding,
+  getTVDetailTop,
+  getTVTitleOffset,
+  useScaledTVSizes,
+} from "@/constants/TVSizes";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 import useRouter from "@/hooks/useAppRouter";
 import { useCompleteItemHandoff } from "@/hooks/useCompleteItemHandoff";
@@ -75,7 +80,7 @@ import { useDownload } from "@/providers/DownloadProvider";
 import { apiAtom, userAtom } from "@/providers/JellyfinProvider";
 import { useOfflineMode } from "@/providers/OfflineModeProvider";
 import { useSyncPlay } from "@/providers/SyncPlayProvider";
-import { useSettings } from "@/utils/atoms/settings";
+import { type Settings, useSettings } from "@/utils/atoms/settings";
 import type { TVOptionItem } from "@/utils/atoms/tvOptionModal";
 import { bitrateLabel, toBitrateRequest } from "@/utils/bitrate";
 import { choosePlay, currentPlayChoice } from "@/utils/cast/playTarget";
@@ -87,6 +92,10 @@ import {
 import { isPlayableItem } from "@/utils/jellyfin/media/isPlayableItem";
 import { getPlayingRunTimeTicks } from "@/utils/jellyfin/mediaSourceVersion";
 import { streamLanguageName } from "@/utils/jellyfin/trackLabel";
+import {
+  type TrackPicks,
+  tracksOnVersion,
+} from "@/utils/jellyfin/tracksOnVersion";
 import { playWithCompleteItem } from "@/utils/nativePlayer/playWithCompleteItem";
 import { scaleSize } from "@/utils/scaleSize";
 import { rememberSeriesTrackFromRow } from "@/utils/seriesTrackMemory";
@@ -117,6 +126,22 @@ interface ItemContentTVProps {
   itemWithSources?: BaseItemDto | null;
   isLoading?: boolean;
 }
+
+/** The options moved to `mediaSource`, with the tracks picked by hand. */
+const onVersion = (
+  options: SelectedOptions,
+  item: BaseItemDto,
+  mediaSource: MediaSourceInfo,
+  settings: Settings | null,
+  picks: TrackPicks,
+): SelectedOptions => ({
+  ...options,
+  mediaSource,
+  ...tracksOnVersion(item, mediaSource, settings, picks),
+  // A subtitle saved on this device belongs to the item, not to one of its
+  // versions.
+  ...(options.subtitlePath && { subtitleIndex: options.subtitleIndex }),
+});
 
 // Export as both ItemContentTV (for direct requires) and ItemContent (for platform-resolved imports)
 export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
@@ -193,6 +218,9 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
     const [selectedOptions, setSelectedOptions] = useState<
       SelectedOptions | undefined
     >(undefined);
+    // The tracks picked by hand, each with the version it was picked on: a
+    // default is not a choice, so only these follow a version change.
+    const picks = useRef<TrackPicks>({});
 
     // On Jellyfin 12 each version keeps its own resume point and played
     // state, so those read the selected version's UserData.
@@ -217,20 +245,41 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
     const logoUrl = useMemo(
       () =>
         getItemImageUrl(api, item, "logo", {
-          height: LOGO_HEIGHT,
+          height: scaleSize(TV_DETAIL_LOGO_HEIGHT),
         }),
       [api, item],
     );
 
-    // Set default play options
+    // Set default play options. The same item loaded again, with a subtitle
+    // just downloaded for one, keeps what was picked by hand instead.
+    const lastDefaultSource = useRef(defaultMediaSource);
     useEffect(() => {
-      setSelectedOptions(() => ({
-        bitrate: defaultBitrate,
-        mediaSource: defaultMediaSource ?? undefined,
-        subtitleIndex:
-          downloadedTracks?.subtitleStreamIndex ?? defaultSubtitleIndex ?? -1,
-        audioIndex: downloadedTracks?.audioStreamIndex ?? defaultAudioIndex,
-      }));
+      const before = lastDefaultSource.current;
+      lastDefaultSource.current = defaultMediaSource;
+      const isReload =
+        !!before &&
+        before !== defaultMediaSource &&
+        before.Id === defaultMediaSource?.Id;
+      const reloadedSources = isReload
+        ? itemWithSources?.MediaSources
+        : undefined;
+      if (!reloadedSources) picks.current = {};
+      const picked = picks.current;
+      setSelectedOptions((prev) => {
+        const reloaded = reloadedSources?.find(
+          (source) => source.Id === prev?.mediaSource?.Id,
+        );
+        if (prev && item && reloaded) {
+          return onVersion(prev, item, reloaded, settings, picked);
+        }
+        return {
+          bitrate: defaultBitrate,
+          mediaSource: defaultMediaSource ?? undefined,
+          subtitleIndex:
+            downloadedTracks?.subtitleStreamIndex ?? defaultSubtitleIndex ?? -1,
+          audioIndex: downloadedTracks?.audioStreamIndex ?? defaultAudioIndex,
+        };
+      });
     }, [
       defaultAudioIndex,
       defaultBitrate,
@@ -379,16 +428,23 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
     /** Existing label format on this screen; kept so the menus read the same. */
     const tvTrackLabel = useCallback(
       (s: MediaStream) =>
-        s.DisplayTitle || `${streamLanguageName(s) || "Unknown"} (${s.Codec})`,
-      [],
+        s.DisplayTitle ||
+        `${streamLanguageName(s) || t("home.settings.subtitles.unknown_language")} (${s.Codec})`,
+      [t],
     );
 
     // Selection carries the whole row, not just an index: the refreshed list
     // below is built from a *freshly fetched* item, so an index looked up
     // against the stale list would resolve to the wrong stream — or to none at
     // all, which is why a just-downloaded subtitle used to remember nothing.
+    // The version goes with it for the same reason: its streams give the index
+    // its meaning.
     const handleSubtitleChangeRef = useRef<
-      ((row: TrackMenuRow) => void) | null
+      | ((
+          row: TrackMenuRow,
+          source: MediaSourceInfo | null | undefined,
+        ) => void)
+      | null
     >(null);
 
     // State to trigger refresh of local subtitles list
@@ -440,7 +496,10 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
 
     /** The modal supplies its own "None", so the off row is dropped here. */
     const rowsToTracks = useCallback(
-      (rows: TrackMenuRow[]): Track[] =>
+      (
+        rows: TrackMenuRow[],
+        source: MediaSourceInfo | null | undefined,
+      ): Track[] =>
         rows
           .filter((row) => row.kind !== "off")
           .map((row) => ({
@@ -448,14 +507,14 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
             index: row.index,
             isLocal: row.kind === "sidecar",
             localPath: row.localPath,
-            setTrack: () => handleSubtitleChangeRef.current?.(row),
+            setTrack: () => handleSubtitleChangeRef.current?.(row, source),
           })),
       [],
     );
 
     const subtitleTracksForModal = useMemo(
-      () => rowsToTracks(subtitleRows),
-      [subtitleRows, rowsToTracks],
+      () => rowsToTracks(subtitleRows, selectedOptions?.mediaSource),
+      [subtitleRows, selectedOptions?.mediaSource, rowsToTracks],
     );
 
     // Get available media sources
@@ -481,19 +540,39 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
           (s) => s.Type === "Video",
         );
         const displayName =
-          videoStream?.DisplayTitle || source.Name || `Source ${source.Id}`;
+          videoStream?.DisplayTitle ||
+          source.Name ||
+          t("item_card.source_name", { name: source.Id });
         return {
           label: displayName,
           value: source,
           selected: source.Id === selectedOptions?.mediaSource?.Id,
         };
       });
-    }, [mediaSources, selectedOptions?.mediaSource?.Id]);
+    }, [mediaSources, selectedOptions?.mediaSource?.Id, t]);
 
     // Quality/bitrate options for selector
     const qualityOptions: TVOptionItem<Bitrate>[] = useMemo(
-      () => bitrateOptions(t, selectedOptions?.bitrate),
-      [t, selectedOptions?.bitrate],
+      () =>
+        bitrateOptions(
+          t,
+          selectedOptions?.bitrate,
+          selectedOptions?.mediaSource,
+        ),
+      [t, selectedOptions?.bitrate, selectedOptions?.mediaSource],
+    );
+
+    const rememberPick = useCallback(
+      (
+        kind: keyof TrackPicks,
+        index: number,
+        source: MediaSourceInfo | null | undefined,
+      ) => {
+        if (source) {
+          picks.current = { ...picks.current, [kind]: { source, index } };
+        }
+      },
+      [],
     );
 
     // Handlers for option changes. A pick here is as deliberate as one made
@@ -501,6 +580,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
     // otherwise the next episode comes back on the server's default track.
     const handleAudioChange = useCallback(
       (row: TrackMenuRow) => {
+        rememberPick("audio", row.index, selectedOptions?.mediaSource);
         setSelectedOptions((prev) =>
           prev ? { ...prev, audioIndex: row.index } : undefined,
         );
@@ -511,11 +591,18 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
           settings,
         });
       },
-      [item, itemWithSources, settings],
+      [
+        item,
+        itemWithSources,
+        settings,
+        rememberPick,
+        selectedOptions?.mediaSource,
+      ],
     );
 
     const handleSubtitleChange = useCallback(
-      (row: TrackMenuRow) => {
+      (row: TrackMenuRow, source: MediaSourceInfo | null | undefined) => {
+        rememberPick("subtitle", row.index, source);
         setSelectedOptions((prev) =>
           prev
             ? {
@@ -533,7 +620,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
           settings,
         });
       },
-      [item, itemWithSources, settings],
+      [item, itemWithSources, settings, rememberPick],
     );
 
     // Keep the ref updated with the latest callback
@@ -541,24 +628,15 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
 
     const handleMediaSourceChange = useCallback(
       (mediaSource: MediaSourceInfo) => {
-        const defaultAudio = mediaSource.MediaStreams?.find(
-          (s) => s.Type === "Audio" && s.IsDefault,
-        );
-        const defaultSubtitle = mediaSource.MediaStreams?.find(
-          (s) => s.Type === "Subtitle" && s.IsDefault,
-        );
+        if (!item) return;
+        const picked = picks.current;
         setSelectedOptions((prev) =>
           prev
-            ? {
-                ...prev,
-                mediaSource,
-                audioIndex: defaultAudio?.Index ?? prev.audioIndex,
-                subtitleIndex: defaultSubtitle?.Index ?? -1,
-              }
+            ? onVersion(prev, item, mediaSource, settings, picked)
             : undefined,
         );
       },
-      [],
+      [item, settings],
     );
 
     const handleQualityChange = useCallback((bitrate: Bitrate) => {
@@ -610,6 +688,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
             localSubs: localSubFiles,
             formatLabel: tvTrackLabel,
           }),
+          mediaSource,
         );
       } catch (error) {
         console.error("Failed to refresh subtitle tracks:", error);
@@ -752,6 +831,8 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
 
     if (!item || !selectedOptions) return null;
 
+    const sidePadding = getTVDetailSidePadding(insets.left);
+
     const playable = isPlayableItem(item);
 
     return (
@@ -768,9 +849,9 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={{
-            paddingTop: insets.top + scaleSize(140),
+            paddingTop: getTVDetailTop(insets.top, windowWidth, windowHeight),
             paddingBottom: insets.bottom + scaleSize(60),
-            paddingHorizontal: insets.left + scaleSize(80),
+            paddingHorizontal: sidePadding,
           }}
           showsVerticalScrollIndicator={false}
         >
@@ -782,18 +863,18 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
             }}
           >
             {/* Left side - Content */}
-            <View style={{ flex: 1, justifyContent: "center" }}>
+            <View style={{ flex: 1 }}>
               {/* Logo or Title */}
               {logoUrl ? (
                 <Image
                   source={{ uri: logoUrl }}
                   style={{
-                    height: scaleSize(150),
+                    height: scaleSize(TV_DETAIL_LOGO_HEIGHT),
                     width: "80%",
                     marginBottom: scaleSize(24),
                   }}
                   contentFit='contain'
-                  contentPosition='left'
+                  contentPosition='top left'
                 />
               ) : (
                 <Text
@@ -801,6 +882,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                     fontSize: typography.display,
                     fontWeight: "bold",
                     color: Colors.foreground,
+                    marginTop: getTVTitleOffset(typography),
                     marginBottom: scaleSize(20),
                   }}
                   numberOfLines={2}
@@ -881,6 +963,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
               >
                 {playable && (
                   <TVButton
+                    testID='tv-play-button'
                     onPress={handlePlay}
                     hasTVPreferredFocus
                     variant='primary'
@@ -899,7 +982,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                       }}
                     >
                       {hasProgress
-                        ? `${remainingTime} ${t("item_card.left")}`
+                        ? t("home.sessions.time_left", { time: remainingTime })
                         : t("common.play")}
                     </Text>
                     {/* In a group this button plays for everyone in it. */}
@@ -942,7 +1025,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                   <TVOptionButton
                     label={t("item_card.quality")}
                     value={selectedQualityLabel}
-                    maxWidth={scaleSize(200)}
+                    maxWidth={200}
                     onPress={() =>
                       showOptions({
                         title: t("item_card.quality"),
@@ -957,7 +1040,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                     <TVOptionButton
                       label={t("item_card.video")}
                       value={selectedMediaSourceLabel}
-                      maxWidth={scaleSize(280)}
+                      maxWidth={280}
                       onPress={() =>
                         showOptions({
                           title: t("item_card.video"),
@@ -973,7 +1056,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                     <TVOptionButton
                       label={t("item_card.audio")}
                       value={selectedAudioLabel}
-                      maxWidth={scaleSize(280)}
+                      maxWidth={280}
                       onPress={() =>
                         showOptions({
                           title: t("item_card.audio"),
@@ -990,7 +1073,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                     <TVOptionButton
                       label={t("item_card.subtitles.label")}
                       value={selectedSubtitleLabel}
-                      maxWidth={scaleSize(280)}
+                      maxWidth={280}
                       onPress={() =>
                         showSubtitleModal({
                           item,
@@ -1004,7 +1087,11 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                             const offRow = subtitleRows.find(
                               (row) => row.kind === "off",
                             );
-                            if (offRow) handleSubtitleChange(offRow);
+                            if (offRow)
+                              handleSubtitleChange(
+                                offRow,
+                                selectedOptions?.mediaSource,
+                              );
                           },
                           onServerSubtitleDownloaded:
                             handleServerSubtitleDownloaded,
@@ -1101,7 +1188,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                   onEpisodePress={handleEpisodePress}
                   onEpisodeLongPress={showItemActions}
                   firstEpisodeRefSetter={setFirstEpisodeRef}
-                  horizontalPadding={insets.left + scaleSize(80)}
+                  horizontalPadding={sidePadding}
                 />
               </View>
             )}
@@ -1121,7 +1208,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
                 cast={fullCast}
                 onActorPress={handleActorPress}
                 firstActorRefSetter={setFirstActorCardRef}
-                horizontalPadding={insets.left + scaleSize(80)}
+                horizontalPadding={sidePadding}
               />
             )}
 
@@ -1132,7 +1219,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
               <TVCollectionsSection
                 collections={collections}
                 onCollectionPress={handleCollectionPress}
-                horizontalPadding={insets.left + scaleSize(80)}
+                horizontalPadding={sidePadding}
               />
             )}
 
@@ -1154,10 +1241,7 @@ export const ItemContentTV: React.FC<ItemContentTVProps> = React.memo(
             {/* Similar items - last, as on the phone. Only a movie or a
                 series has any, and the row draws nothing otherwise. */}
             {!isOffline && (
-              <TVSimilarItems
-                item={item}
-                horizontalPadding={insets.left + scaleSize(80)}
-              />
+              <TVSimilarItems item={item} horizontalPadding={sidePadding} />
             )}
           </View>
         </ScrollView>

@@ -1,6 +1,6 @@
 import { useAtomValue } from "jotai";
 import { selectAtom } from "jotai/utils";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import {
   effectiveSettingsAtom,
   TVTypographyScale,
@@ -21,19 +21,19 @@ import { scaleSize } from "@/utils/scaleSize";
 
 export const TVTypography = {
   /** Hero titles, movie/show names */
-  display: 70,
+  display: 51,
 
   /** Episode series name, major headings */
-  title: 42,
+  title: 32,
 
   /** Section headers (Cast, Technical Details, From this Series) */
   heading: 32,
 
   /** Overview, actor names, card titles, metadata */
-  body: 40,
+  body: 28,
 
   /** Secondary text, labels, subtitles */
-  callout: 26,
+  callout: 23,
 };
 
 export type TVTypographyKey = keyof typeof TVTypography;
@@ -45,11 +45,12 @@ export const TV_LINE_HEIGHT = 1.3;
 // SCALING
 // =============================================================================
 
+/** Text steps faster than TVSizes' posters: more text, not fewer posters. */
 const scaleMultipliers: Record<TVTypographyScale, number> = {
-  [TVTypographyScale.Small]: 0.6,
-  [TVTypographyScale.Default]: 0.7,
-  [TVTypographyScale.Large]: 0.84,
-  [TVTypographyScale.ExtraLarge]: 0.98,
+  [TVTypographyScale.Small]: 0.9,
+  [TVTypographyScale.Default]: 1,
+  [TVTypographyScale.Large]: 1.15,
+  [TVTypographyScale.ExtraLarge]: 1.3,
 };
 
 // =============================================================================
@@ -89,6 +90,27 @@ export const useScaledTVTypography = (): ScaledTVTypography => {
       body: Math.round(scaleSize(TVTypography.body) * scale),
       callout: Math.round(scaleSize(TVTypography.callout) * scale),
     }),
+    [scale],
+  );
+};
+
+/** The callout size that boxes holding text are drawn for, at 1080p. */
+const TV_BOX_TEXT_SIZE = 18;
+
+/**
+ * scaleSize() for a box drawn around text, like a card's width or a button's
+ * maxWidth: it also grows with the display size, so the text still fits. Never
+ * below scaleSize(). Font sizes come from useScaledTVTypography() instead.
+ */
+export const useScaleWithText = (): ((size: number) => number) => {
+  const scale =
+    scaleMultipliers[useAtomValue(tvTypographyScaleAtom)] ??
+    scaleMultipliers[TVTypographyScale.Default];
+
+  return useCallback(
+    (size) =>
+      scaleSize(size) *
+      Math.max(1, (TVTypography.callout * scale) / TV_BOX_TEXT_SIZE),
     [scale],
   );
 };

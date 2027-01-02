@@ -5,7 +5,15 @@ export {
   resolveIntegrationHeaders,
   updateIntegrationHeaderConfig,
 } from "./integrations";
-export { normalizeCustomHeaders, usableCustomHeaders } from "./normalize";
+export {
+  normalizeCustomHeaders,
+  refusedHeaderName,
+  refusedHeaderNames,
+  refusedInHeaderName,
+  refusedInHeaderValue,
+  typedHeaders,
+  usableCustomHeaders,
+} from "./normalize";
 export {
   hasHeaders,
   optionsWithOptionalHeaders,
@@ -36,4 +44,8 @@ export type {
   HeaderSource,
   IntegrationKey,
 } from "./types";
-export { isUrlForBaseUrl, normalizeHttpBaseUrl } from "./urlMatching";
+export {
+  hasUrlLogin,
+  isUrlForBaseUrl,
+  normalizeHttpBaseUrl,
+} from "./urlMatching";

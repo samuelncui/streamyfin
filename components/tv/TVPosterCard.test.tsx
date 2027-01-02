@@ -1,5 +1,5 @@
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
-import { render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen } from "@testing-library/react-native";
 import { getDefaultStore } from "jotai";
 import { StyleSheet } from "react-native";
 import type { TestInstance } from "test-renderer";
@@ -11,6 +11,11 @@ jest.mock("@/providers/JellyfinProvider", () =>
   jest.requireActual("@/test-utils/realSessionAtoms"),
 );
 
+jest.mock("react-i18next", () => {
+  const t = (key: string, options?: { count?: number }) =>
+    options?.count === undefined ? key : `${key} ${options.count}`;
+  return { useTranslation: () => ({ t }) };
+});
 jest.mock("@/components/WatchedIndicator", () => ({
   WatchedIndicator: () => null,
 }));
@@ -291,4 +296,33 @@ describe("the bullet between the episode number and the text after it", () => {
       expect(screen.getByText(trailing)).toBeTruthy();
     },
   );
+});
+
+// The end-to-end flows open a film by the id of its card.
+test("the card carries the id of its item", async () => {
+  const onPress = jest.fn();
+  await render(
+    <TVPosterCard
+      item={{ Id: "m1", Name: "Arrival", Type: "Movie" }}
+      imageUrlGetter={() => undefined}
+      onPress={onPress}
+    />,
+  );
+
+  await fireEvent.press(screen.getByTestId("tv-poster-m1"));
+  expect(onPress).toHaveBeenCalledTimes(1);
+});
+
+test("a playlist counts its tracks in the user's language", async () => {
+  await render(
+    <TVPosterCard
+      item={{ Id: "p1", Name: "Road trip", Type: "Playlist", ChildCount: 3 }}
+      orientation='vertical'
+      imageUrlGetter={() => undefined}
+      width={200}
+      onPress={() => {}}
+    />,
+  );
+
+  expect(screen.getByText("music.track_count 3")).toBeTruthy();
 });

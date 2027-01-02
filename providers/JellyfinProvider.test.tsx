@@ -11,8 +11,12 @@ import * as SecureStore from "expo-secure-store";
 import * as SplashScreen from "expo-splash-screen";
 import { Provider as JotaiProvider } from "jotai";
 import type { ReactNode } from "react";
-import { SIGN_OUT_SESSION_END_TIMEOUT_MS } from "@/constants/Jellyfin";
+import {
+  ACCOUNT_REMOVAL_WAIT_MS,
+  SIGN_OUT_SESSION_END_TIMEOUT_MS,
+} from "@/constants/Jellyfin";
 import { PUSH_DEVICE_PATH } from "@/constants/Notifications";
+import { given, request } from "@/test-utils/downloadDoor";
 import { router } from "@/test-utils/expoRouter";
 import { clearMmkv } from "@/test-utils/mmkv";
 import { clearSecureStore, secureStoreValues } from "@/test-utils/secureStore";
@@ -28,11 +32,17 @@ import {
   credentialKey,
   getAccountCredential,
   getPreviousServers,
+  renameSavedServer,
   saveAccountCredential,
   updateServerCustomHeaders,
   updateServerLocalConfig,
 } from "@/utils/secureCredentials";
 import { store } from "@/utils/store";
+import {
+  listRecords,
+  putRequest,
+  resetStoreCache,
+} from "./Downloads/store/store";
 import {
   JellyfinProvider,
   redirectForAuth,
@@ -63,6 +73,18 @@ jest.mock("@/hooks/useSeerr", () => {
   };
   return { SeerrApi: class {}, useSeerr: () => seerr };
 });
+// A refused sign-in names the header at fault.
+jest.mock(
+  "react-i18next",
+  () => jest.requireActual("@/test-utils/i18next").translationWithValuesModule,
+);
+jest.mock(
+  "@/modules/background-downloader/src/BackgroundDownloaderModule",
+  () =>
+    jest
+      .requireActual("@/test-utils/backgroundDownloader")
+      .nativeDownloaderModule(),
+);
 // The TV home screen tiles live in native modules.
 jest.mock("@/utils/tvDiscovery/sync", () => ({
   clearTVDiscoverySafely: () => {},
@@ -148,6 +170,7 @@ const renderProvider = async () => {
       act(() => provider().setServer({ address })),
     signIn: (username: string, password: string) =>
       provider().login(username, password),
+    saveCurrentAccount: () => provider().saveCurrentAccount(),
     initiateQuickConnect: () => provider().initiateQuickConnect(),
     stopQuickConnectPolling: () => provider().stopQuickConnectPolling(),
     removeSavedCredential: (serverUrl: string, userId: string) =>
@@ -203,8 +226,15 @@ const saveAccount = (
     ...overrides,
   });
 
+/** The account of a server saved under the prefix, then moved to its root. */
+const saveAccountOfMovedServer = async () => {
+  await saveAccount({ serverUrl: LEGACY_SERVER });
+  await renameSavedServer(LEGACY_SERVER, SERVER);
+};
+
 beforeEach(() => {
   clearMmkv();
+  resetStoreCache();
   clearSecureStore();
   store.set(apiAtom, null);
   store.set(userAtom, null);
@@ -1017,6 +1047,144 @@ describe("JellyfinProvider account switch", () => {
     await waitFor(() => expect(storage.getString("token")).toBeUndefined());
   });
 
+  // Saved by a build that took any character: it goes on no request now, and
+  // the gateway that wants it refuses the app, not the token.
+  const savedHeaderCannotBeSent = () =>
+    storage.set(
+      "previousServers",
+      JSON.stringify(
+        getPreviousServers().map((saved) => ({
+          ...saved,
+          customHeaders: [{ key: "X-Gateway", value: "clé", enabled: true }],
+        })),
+      ),
+    );
+
+  it.each([401, 403])(
+    "keeps a saved account the gateway answers %i for a header not sent, and says so",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onGet(`${SERVER}/Users/Me`).reply(status);
+
+      await act(() =>
+        expect(
+          provider.loginWithSavedCredential(SERVER, OTHER_USER.Id),
+        ).rejects.toThrow("custom_headers.not_sent: X-Gateway"),
+      );
+
+      expect(await getAccountCredential(SERVER, OTHER_USER.Id)).toMatchObject({
+        token: OTHER_TOKEN,
+      });
+    },
+  );
+
+  it("stays signed in when the gateway refuses the app for a header not sent", async () => {
+    await saveAccount();
+    await signedInWithAnotherAccountSaved();
+    savedHeaderCannotBeSent();
+    server.onGet(`${SERVER}/Items`).reply(401);
+
+    await act(async () => {
+      await store
+        .get(apiAtom)
+        ?.axiosInstance.get(`${SERVER}/Items`)
+        .catch(() => {});
+    });
+
+    expect(storage.getString("token")).toBe(TOKEN);
+  });
+
+  it("signs out on a 401 again once that header is corrected", async () => {
+    await signedInWithAnotherAccountSaved();
+    savedHeaderCannotBeSent();
+    const refusedRequest = () =>
+      act(async () => {
+        await store
+          .get(apiAtom)
+          ?.axiosInstance.get(`${SERVER}/Items`)
+          .catch(() => {});
+      });
+    server.onGet(`${SERVER}/Items`).reply(401);
+    await refusedRequest();
+    expect(storage.getString("token")).toBe(TOKEN);
+
+    updateServerCustomHeaders(SERVER, [
+      { key: "X-Gateway", value: "cle", enabled: true },
+    ]);
+    await refusedRequest();
+
+    await waitFor(() => expect(storage.getString("token")).toBeUndefined());
+  });
+
+  it.each([401, 403])(
+    "names the header not sent when the gateway answers a password with %i",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onPost(`${SERVER}/Users/AuthenticateByName`).reply(status);
+
+      await act(() =>
+        expect(
+          provider.loginWithPassword(SERVER, OTHER_USER.Name, "secret"),
+        ).rejects.toThrow("custom_headers.not_sent: X-Gateway"),
+      );
+    },
+  );
+
+  it.each([401, 403])(
+    "names the header not sent when the gateway answers the sign-in form with %i",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onPost(`${SERVER}/Users/AuthenticateByName`).reply(status);
+
+      await act(() =>
+        expect(provider.signIn(OTHER_USER.Name, "secret")).rejects.toThrow(
+          "custom_headers.not_sent: X-Gateway",
+        ),
+      );
+    },
+  );
+
+  it.each([401, 403])(
+    "names the header not sent when the gateway answers Quick Connect with %i",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onPost(`${SERVER}/QuickConnect/Initiate`).reply(status);
+
+      await act(() =>
+        expect(provider.initiateQuickConnect()).rejects.toThrow(
+          "custom_headers.not_sent: X-Gateway",
+        ),
+      );
+    },
+  );
+
+  // The screens tell from this 401 that Quick Connect is turned off.
+  it("leaves the server's own answer to Quick Connect when every header is sent", async () => {
+    const provider = await signedInWithAnotherAccountSaved();
+    server.onPost(`${SERVER}/QuickConnect/Initiate`).reply(401);
+
+    await act(() =>
+      expect(provider.initiateQuickConnect()).rejects.toMatchObject({
+        response: { status: 401 },
+      }),
+    );
+  });
+
+  it("does not blame a header for a wrong password when every one is sent", async () => {
+    const provider = await signedInWithAnotherAccountSaved();
+    server.onPost(`${SERVER}/Users/AuthenticateByName`).reply(401);
+
+    await act(() =>
+      expect(
+        provider.loginWithPassword(SERVER, OTHER_USER.Name, "wrong"),
+      ).rejects.toThrow("Request failed with status code 401"),
+    );
+  });
+
   it("keeps the token of a saved account it switches away from", async () => {
     await saveAccount();
     const provider = await signedInWithAnotherAccountSaved();
@@ -1111,6 +1279,31 @@ describe("JellyfinProvider saved account removal", () => {
     }
   });
 
+  // Its local address is only known from the list, and a title can have been asked for there.
+  it("gives up the unfinished downloads of a server the user removes, and only those", async () => {
+    await saveAccount();
+    updateServerLocalConfig(SERVER, {
+      localUrl: LOCAL_SERVER,
+      homeWifiSSIDs: [],
+      enabled: true,
+    });
+    given("queued");
+    given("queued", { itemId: "at-home" });
+    putRequest(request("at-home", { serverUrl: LOCAL_SERVER }));
+    given("queued", { itemId: "elsewhere" });
+    putRequest(request("elsewhere", { serverUrl: OTHER_SERVER }));
+    given("done", { itemId: "finished" });
+    const provider = await renderProvider();
+
+    await act(() => provider.removeSavedServer(SERVER));
+
+    expect(getPreviousServers()).toEqual([]);
+    expect(listRecords().map(({ itemId }) => itemId)).toEqual([
+      "elsewhere",
+      "finished",
+    ]);
+  });
+
   it.each([
     [
       "an account",
@@ -1137,6 +1330,41 @@ describe("JellyfinProvider saved account removal", () => {
     },
   );
 
+  // Its Seerr password goes first. The other way round, a keychain refusing
+  // that one left an account on the list with no token, its session ended.
+  const isSeerrPassword = (key: string) => /seerr/i.test(key);
+  const isToken = (key: string) => key === credentialKey(SERVER, USER.Id);
+  it.each([
+    ["Seerr password", isSeerrPassword, "none"],
+    ["token", isToken, "none"],
+    ["token, saved with a password", isToken, "password"],
+  ] as const)(
+    "keeps an account signing in when the keychain will not delete its %s",
+    async (_what, refused, securityType) => {
+      await saveAccount({ securityType });
+      const remove = SecureStore.deleteItemAsync;
+      jest
+        .spyOn(SecureStore, "deleteItemAsync")
+        .mockImplementation((key, options) =>
+          refused(key)
+            ? Promise.reject(new Error("User interaction is not allowed"))
+            : remove(key, options),
+        );
+      const provider = await renderProvider();
+
+      await act(() =>
+        expect(provider.removeSavedCredential(SERVER, USER.Id)).rejects.toThrow(
+          "User interaction is not allowed",
+        ),
+      );
+      await act(() => sessionEndsSettled(SERVER));
+
+      expect((await getAccountCredential(SERVER, USER.Id))?.token).toBe(TOKEN);
+      expect(getPreviousServers()[0]?.accounts).toHaveLength(1);
+      expect(sessionEnds()).toHaveLength(0);
+    },
+  );
+
   // Mutations wait for the network by default, and "Clear all" would sit there
   // with every server still listed.
   it("removes a server while the device is offline", async () => {
@@ -1152,6 +1380,27 @@ describe("JellyfinProvider saved account removal", () => {
     }
 
     expect(getPreviousServers()).toEqual([]);
+  });
+
+  // On TV the card of an account being removed ignores presses: it would stay
+  // so until the network came back.
+  it("removes a saved account while the device is offline", async () => {
+    await saveAccount();
+    const provider = await renderProvider();
+    onlineManager.setOnline(false);
+    try {
+      await act(() =>
+        within(
+          provider.removeSavedCredential(SERVER, USER.Id),
+          "waited for the network",
+        ),
+      );
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(await getAccountCredential(SERVER, USER.Id)).toBeNull();
+    expect(getPreviousServers()[0]?.accounts).toEqual([]);
   });
 
   it("ends the sessions of a removed server whose other account the keychain will not hand over", async () => {
@@ -1304,6 +1553,249 @@ describe("JellyfinProvider saved account removal", () => {
       await signedIn;
     });
     expect(requests(byPassword)).toHaveLength(1);
+  });
+
+  // The TV sign-in page keeps the address it was opened with, and the server
+  // can have moved off it since: the account and its session are at the root.
+  it("lets a sign-in on the address a server left wait for that end too", async () => {
+    await saveAccountOfMovedServer();
+    server
+      .onPost(`${LEGACY_SERVER}/Users/AuthenticateByName`)
+      .reply(200, { AccessToken: FRESH_TOKEN, User: USER });
+    const end = holdTheEnd();
+    const provider = await renderProvider();
+    await provider.selectServer(LEGACY_SERVER);
+    await act(() => provider.removeSavedCredential(LEGACY_SERVER, USER.Id));
+    await waitFor(() => expect(sessionEnds()).toHaveLength(1));
+
+    const signedIn = provider.signIn(USER.Name, "secret");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests(byPassword)).toHaveLength(0);
+
+    end.answer();
+    await act(() => signedIn);
+    expect(requests(byPassword)).toHaveLength(1);
+  });
+
+  // Its local address can be the one it left: that wait then waited for itself,
+  // and the sign-in for as long as an end may take.
+  it("lets that sign-in go as soon as the end is over when the old address is the local one", async () => {
+    await saveAccountOfMovedServer();
+    updateServerLocalConfig(SERVER, {
+      localUrl: LEGACY_SERVER,
+      homeWifiSSIDs: [],
+      enabled: true,
+    });
+    const provider = await renderProvider();
+    await act(() => provider.removeSavedCredential(LEGACY_SERVER, USER.Id));
+    await waitFor(() => expect(sessionEnds()).toHaveLength(1));
+
+    await within(
+      Promise.all([LEGACY_SERVER, SERVER].map(sessionEndsSettled)),
+      "the sign-ins still wait once the end is over",
+    );
+  });
+
+  // The same with a keychain that takes its time: let in while the removal is
+  // still at it, the sign-in would have its new login removed with the old one.
+  const holdTheRead = (wait: (key: string) => Promise<void>) => {
+    const read = SecureStore.getItemAsync;
+    jest
+      .spyOn(SecureStore, "getItemAsync")
+      .mockImplementation(async (key, options) => {
+        const value = await read(key, options);
+        await wait(key);
+        return value;
+      });
+  };
+  const holdTheDelete = (wait: (key: string) => Promise<void>) => {
+    const remove = SecureStore.deleteItemAsync;
+    jest
+      .spyOn(SecureStore, "deleteItemAsync")
+      .mockImplementation(async (key, options) => {
+        await wait(key);
+        await remove(key, options);
+      });
+  };
+  it.each([
+    ["reading the token", holdTheRead],
+    ["deleting the token", holdTheDelete],
+    [
+      "deleting a token it would not hand over",
+      (wait: (key: string) => Promise<void>) => {
+        jest
+          .spyOn(SecureStore, "getItemAsync")
+          .mockRejectedValueOnce(new Error("User interaction is not allowed"));
+        holdTheDelete(wait);
+      },
+    ],
+  ])(
+    "keeps the new login of a user who signs in while the keychain is still %s",
+    async (_step, hold) => {
+      await saveAccount();
+      server
+        .onPost(`${SERVER}/Users/AuthenticateByName`)
+        .reply(200, { AccessToken: FRESH_TOKEN, User: USER });
+      const provider = await renderProvider();
+      await provider.selectServer(SERVER);
+      const keychain = held(undefined);
+      const asked = jest.fn();
+      hold(async (key) => {
+        if (key !== credentialKey(SERVER, USER.Id)) return;
+        if (asked.mock.calls.length > 0) return;
+        asked();
+        await keychain.answered;
+      });
+
+      const removed = provider.removeSavedCredential(SERVER, USER.Id);
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      const signedIn = provider.signIn(USER.Name, "secret");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(requests(byPassword)).toHaveLength(0);
+
+      keychain.answer();
+      await act(async () => {
+        await Promise.all([removed, signedIn]);
+      });
+      await act(() => provider.saveCurrentAccount());
+      expect((await getAccountCredential(SERVER, USER.Id))?.token).toBe(
+        FRESH_TOKEN,
+      );
+      expect(getPreviousServers()[0]?.accounts).toHaveLength(1);
+    },
+  );
+
+  // A sheet opened before the server moved removes at the root address, where
+  // the user can sign in meanwhile.
+  it("lets a sign-in at the root wait for a removal asked on the address the server left", async () => {
+    await saveAccountOfMovedServer();
+    server
+      .onPost(`${SERVER}/Users/AuthenticateByName`)
+      .reply(200, { AccessToken: FRESH_TOKEN, User: USER });
+    const provider = await renderProvider();
+    await provider.selectServer(SERVER);
+    const keychain = held(undefined);
+    holdTheDelete(() => keychain.answered);
+
+    const removed = provider.removeSavedCredential(LEGACY_SERVER, USER.Id);
+    const signedIn = provider.signIn(USER.Name, "secret");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const early = requests(byPassword).length;
+
+    keychain.answer();
+    await act(async () => {
+      await Promise.all([removed, signedIn]);
+    });
+    expect(early).toBe(0);
+    expect(requests(byPassword)).toHaveLength(1);
+  });
+
+  // A sign-in only ever waits for a removal still under way.
+  it.each<[string, (provider: Provider) => Promise<void>]>([
+    ["no account is being removed", async () => {}],
+    [
+      "the removal is over",
+      (provider) => provider.removeSavedCredential(SERVER, USER.Id),
+    ],
+    [
+      "the keychain refused the removal",
+      async (provider) => {
+        jest
+          .spyOn(SecureStore, "deleteItemAsync")
+          .mockRejectedValueOnce(new Error("User interaction is not allowed"));
+        await expect(
+          provider.removeSavedCredential(SERVER, USER.Id),
+        ).rejects.toThrow("User interaction is not allowed");
+      },
+    ],
+  ])("lets a sign-in go at once when %s", async (_case, before) => {
+    await saveAccount();
+    server
+      .onPost(`${SERVER}/Users/AuthenticateByName`)
+      .reply(200, { AccessToken: FRESH_TOKEN, User: USER });
+    const provider = await renderProvider();
+    await provider.selectServer(SERVER);
+    await act(() => before(provider));
+    await act(() => sessionEndsSettled(SERVER));
+
+    // Timers stand still: whatever waits on one never goes on.
+    jest.useFakeTimers();
+    const signedIn = provider.signIn(USER.Name, "secret");
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+    const sent = requests(byPassword).length;
+    jest.useRealTimers();
+    await act(() => signedIn);
+
+    expect(sent).toBe(1);
+  });
+
+  // The keychain can never answer: the sign-in then goes on without it.
+  it("does not hold a sign-in for good when the keychain never answers", async () => {
+    await saveAccount();
+    server
+      .onPost(`${SERVER}/Users/AuthenticateByName`)
+      .reply(200, { AccessToken: FRESH_TOKEN, User: USER });
+    const provider = await renderProvider();
+    await provider.selectServer(SERVER);
+    // Let go after the test: what is asked of the keychain next waits in line.
+    const stuck = held(undefined);
+    jest
+      .spyOn(SecureStore, "deleteItemAsync")
+      .mockImplementation(() => stuck.answered);
+
+    jest.useFakeTimers();
+    try {
+      void provider.removeSavedCredential(SERVER, USER.Id);
+      const signedIn = provider.signIn(USER.Name, "secret");
+      await act(() =>
+        jest.advanceTimersByTimeAsync(ACCOUNT_REMOVAL_WAIT_MS - 1),
+      );
+      expect(requests(byPassword)).toHaveLength(0);
+
+      await act(() => jest.advanceTimersByTimeAsync(1));
+      expect(requests(byPassword)).toHaveLength(1);
+      await act(() => signedIn);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(storage.getString("token")).toBe(FRESH_TOKEN);
+  });
+
+  // The time a removal spends behind another one is not its own.
+  it("still holds a sign-in once a removal that waited its turn runs", async () => {
+    await saveAccount();
+    await saveOtherAccount();
+    server
+      .onPost(`${SERVER}/Users/AuthenticateByName`)
+      .reply(200, { AccessToken: FRESH_TOKEN, User: USER });
+    const provider = await renderProvider();
+    await provider.selectServer(SERVER);
+    const stuck = held(undefined);
+    const keychain = held(undefined);
+    holdTheDelete(async (key) => {
+      if (key === credentialKey(SERVER, OTHER_USER.Id)) await stuck.answered;
+      if (key === credentialKey(SERVER, USER.Id)) await keychain.answered;
+    });
+
+    jest.useFakeTimers();
+    try {
+      void provider.removeSavedCredential(SERVER, OTHER_USER.Id);
+      const removed = provider.removeSavedCredential(SERVER, USER.Id);
+      const signedIn = provider.signIn(USER.Name, "secret");
+      await act(() =>
+        jest.advanceTimersByTimeAsync(ACCOUNT_REMOVAL_WAIT_MS + 1),
+      );
+      const early = requests(byPassword).length;
+
+      keychain.answer();
+      await act(async () => {
+        await Promise.all([removed, signedIn]);
+      });
+      expect(early).toBe(0);
+      expect(requests(byPassword)).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

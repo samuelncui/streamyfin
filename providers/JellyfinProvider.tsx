@@ -20,6 +20,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Platform } from "react-native";
 import { toast } from "sonner-native";
+import { SIGN_OUT_SESSION_END_TIMEOUT_MS } from "@/constants/Jellyfin";
 import {
   PUSH_DEVICE_PATH,
   PUSH_REGISTRATION_TIMEOUT_MS,
@@ -31,6 +32,7 @@ import {
   useQuickConnect,
 } from "@/hooks/useQuickConnect";
 import { clearSeerrStorageData, SeerrApi, useSeerr } from "@/hooks/useSeerr";
+import { cancelForServer } from "@/providers/Downloads/door/account";
 import { apiAtom, userAtom } from "@/utils/atoms/api";
 import { releaseLaunchScreen } from "@/utils/atoms/launch";
 import {
@@ -48,7 +50,9 @@ import { markExpectedError } from "@/utils/errors";
 import { createApiWithCustomHeaders } from "@/utils/jellyfin/createApi";
 import {
   endSessionOnServerAfter,
+  holdSignInsUntil,
   proxyHeadersNow,
+  queuedSessionEnds,
   sessionEndsSettled,
 } from "@/utils/jellyfin/endSession";
 import {
@@ -67,15 +71,18 @@ import { onAppForeground } from "@/utils/onAppForeground";
 import { inRegistrationOrder } from "@/utils/pushRegistration";
 import {
   type AccountSecurityType,
+  accountChangesSettled,
   addAccountToServer,
   addServerToList,
   deleteAccountCredential,
   getAccountCredential,
   getCredentialOrForgetAccount,
   getServerAccounts,
+  getUnsentHeaderName,
   hashPIN,
   makeServerHeadersReadableWhileLocked,
   migrateToMultiAccount,
+  removeSavedAccount,
   removeServerFromList,
   type ServerCredential,
   saveAccountCredential,
@@ -89,7 +96,9 @@ import {
   signInToSeerrAtLogin,
   signInToSeerrWithApiKey,
 } from "@/utils/seerrSignInAtLogin";
+import { stripLegacyRoutePrefix } from "@/utils/serverUrl/legacyRoutePrefix";
 import { sameServerAddress } from "@/utils/serverUrl/sameAddress";
+import { settledWithin } from "@/utils/settledWithin";
 import { store } from "@/utils/store";
 import { clearTVDiscoverySafely } from "@/utils/tvDiscovery/sync";
 import { APP_VERSION } from "@/utils/version";
@@ -169,13 +178,6 @@ interface JellyfinContextValue {
 const JellyfinContext = createContext<JellyfinContextValue | undefined>(
   undefined,
 );
-
-/**
- * The credential of a saved account the user removes. A keychain that will not
- * hand it over leaves its session running, but must not keep the account.
- */
-const savedCredentialOrNone = (serverUrl: string, userId: string) =>
-  getAccountCredential(serverUrl, userId).catch(() => null);
 
 /**
  * Whether Seerr is still at the address a sign-in went to. The user it brings
@@ -422,7 +424,12 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       (error) => {
         // A request sent before the session was left can come back after the
         // next one is in, through this interceptor still.
-        if (endsSession(error) && !leftTokensRef.current.has(token)) {
+        // Nor is a gateway's answer to a header left out an expiry: Home says so.
+        if (
+          endsSession(error) &&
+          !leftTokensRef.current.has(token) &&
+          !getUnsentHeaderName(api.basePath)
+        ) {
           handleSessionExpired();
         }
         return Promise.reject(error);
@@ -442,8 +449,25 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     };
   }, [deviceId]);
 
+  // Called first by whatever signs in, when the server refused it. While a
+  // header is left out, a 401 or a 403 comes from its gateway as far as we
+  // know, not from Jellyfin: nothing the user typed or saved is to blame.
+  const throwIfHeaderNotSent = useCallback(
+    (error: unknown, serverUrl: string) => {
+      const status = axios.isAxiosError(error) && error.response?.status;
+      if (status !== 401 && status !== 403) return;
+      const name = getUnsentHeaderName(serverUrl);
+      if (name) {
+        throw markExpectedError(
+          new Error(t("custom_headers.not_sent", { name })),
+        );
+      }
+    },
+    [t],
+  );
+
   const {
-    initiateQuickConnect,
+    initiateQuickConnect: requestQuickConnect,
     stopQuickConnectPolling,
     isQuickConnectApproved,
     quickConnectStatus,
@@ -463,6 +487,15 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       await refreshStreamyfinPluginSettings();
     },
   });
+
+  const initiateQuickConnect = useCallback(async () => {
+    try {
+      return await requestQuickConnect();
+    } catch (error) {
+      if (api) throwIfHeaderNotSent(error, api.basePath);
+      throw error;
+    }
+  }, [api, requestQuickConnect, throwIfHeaderNotSent]);
 
   useEffect(() => {
     (async () => {
@@ -720,6 +753,7 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
             : "ERROR",
           `Login failed against ${api.basePath}: ${describeRequestError(error)}`,
         );
+        throwIfHeaderNotSent(error, api.basePath);
         if (axios.isAxiosError(error)) {
           // What's thrown from here is only a translated message for the
           // login form, so it's marked expected to keep it out of Sentry's
@@ -969,6 +1003,8 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
             error.response?.status === 401 ||
             error.response?.status === 403
           ) {
+            // The token is kept until the header is corrected.
+            throwIfHeaderNotSent(error, serverUrl);
             await deleteAccountCredential(serverUrl, userId);
             throw markExpectedError(new Error(t("server.session_expired")));
           }
@@ -1042,6 +1078,7 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
               : "ERROR",
             `Login (saved server) failed against ${serverUrl}: ${describeRequestError(error)}`,
           );
+          throwIfHeaderNotSent(error, serverUrl);
           throw error;
         });
 
@@ -1098,10 +1135,6 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
         await refreshStreamyfinPluginSettings();
       }
     },
-    onError: (error) => {
-      console.error("Password login failed:", error);
-      throw error;
-    },
   });
 
   /**
@@ -1131,6 +1164,8 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
   );
 
   const removeSavedCredentialMutation = useMutation({
+    // Same as a removed server below: it happens on the device.
+    networkMode: "always",
     mutationFn: async ({
       serverUrl,
       userId,
@@ -1138,10 +1173,33 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       serverUrl: string;
       userId: string;
     }) => {
-      const credential = await savedCredentialOrNone(serverUrl, userId);
-      const removed = deleteAccountCredential(serverUrl, userId);
-      endRemovedSessionAfter(removed, serverUrl, credential);
-      await removed;
+      const removal = removeSavedAccount(serverUrl, userId).then(
+        (credential) => {
+          // With no token to end it by, its session goes on.
+          if (!credential) return;
+          const savedOn = credential.serverUrl;
+          endRemovedSessionAfter(Promise.resolve(), savedOn, credential);
+          // The server moved since the page was opened: a sign-in from there
+          // asks for the old address, which that end is not filed under.
+          if (savedOn !== serverUrl) {
+            holdSignInsUntil(
+              settledWithin(
+                queuedSessionEnds(savedOn),
+                SIGN_OUT_SESSION_END_TIMEOUT_MS,
+              ),
+              serverUrl,
+            );
+          }
+        },
+      );
+      // From the start: a sign-in let through while the keychain is at it would
+      // have its new login removed with the old one, and its session ended. At
+      // the root too, where the account is once the server moved there.
+      const over = accountChangesSettled();
+      for (const address of [serverUrl, stripLegacyRoutePrefix(serverUrl)]) {
+        holdSignInsUntil(over, address);
+      }
+      await removal;
     },
     onError: (error) => {
       console.error("Failed to remove saved credential:", error);
@@ -1159,6 +1217,8 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       // Read now: they go with the server, and a gateway in front of it
       // refuses the end without them.
       const headers = proxyHeadersNow(serverUrl);
+      // Before the server goes: the list has its local address.
+      cancelForServer(serverUrl);
       const removed = removeServerFromList(serverUrl);
       for (const credential of credentials) {
         endRemovedSessionAfter(removed, serverUrl, credential, headers);

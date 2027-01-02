@@ -8,6 +8,8 @@ object PlayerConstants {
     val SPEED_PRESETS = listOf(0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
     const val AUTO_HIDE_DELAY_MS = 4000L
+    /** How often that delay looks at what is open or held. Same value as iOS. */
+    const val AUTO_HIDE_LOOK_MS = 250L
     /** A group Unpause closer to the decoder than this plays without seeking. Same value as iOS. */
     const val SYNC_PLAY_UNPAUSE_SEEK_TOLERANCE_SEC = 0.1
     /**
@@ -15,7 +17,6 @@ object PlayerConstants {
      * starts on the keyframe before it instead.
      */
     const val EXACT_START_FALLBACK_MS = 3000L
-    const val MENU_AUTO_HIDE_DELAY_MS = 15000L
     const val CHAPTER_RESTART_THRESHOLD_SEC = 3.0
     const val VERTICAL_DRAG_RANGE_DP = 280f
     /**
@@ -39,6 +40,9 @@ object PlayerConstants {
     // override at the TvPlayerScreen root — the dp/sp values in the ui/tv
     // composables were authored too large for a 10-foot layout.
     const val TV_CHROME_SCALE = 0.7f
+
+    /** How many rows of a long TV menu stay in sight above the one in use as it opens. */
+    const val TV_MENU_ROWS_ABOVE_CURRENT = 3
 
     // The fake remote engine (tests, debug probe): how long its "TV" takes to load, how long each of its items
     // lasts, and the item id whose load it fails, as a receiver the account cannot play on. iOS:

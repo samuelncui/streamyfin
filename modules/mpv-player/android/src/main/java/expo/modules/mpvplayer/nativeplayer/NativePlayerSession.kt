@@ -22,6 +22,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -53,6 +54,9 @@ import expo.modules.mpvplayer.nativeplayer.engine.ExoPlayerEngine
 import expo.modules.mpvplayer.nativeplayer.engine.NativeEngineKind
 import expo.modules.mpvplayer.nativeplayer.engine.PlayerEngine
 import expo.modules.mpvplayer.nativeplayer.engine.RenderingEngine
+import expo.modules.mpvplayer.nativeplayer.onscreen.OnScreenPeopleModel
+import expo.modules.mpvplayer.nativeplayer.onscreen.PictureArea
+import expo.modules.mpvplayer.nativeplayer.onscreen.PictureCopier
 import expo.modules.mpvplayer.nativeplayer.ui.PlayerScreen
 import expo.modules.mpvplayer.nativeplayer.ui.PlayerTheme
 import expo.modules.mpvplayer.nativeplayer.ui.tv.TvPlayerScreen
@@ -100,6 +104,7 @@ class NativePlayerSession(
     private val presentationCancellation = AtomicReference<PresentationCancellation>()
     private val isDismissing: Boolean get() = presentationCancellation.get() != null
     private var pendingConfig: PlayerPresentConfigRecord? = null
+    private var lastLoadedUrl: String? = null
 
     /** Set once a stream of this session reached the engine: JS takes no next episode before that. */
     private var firstStreamLoaded = false
@@ -157,6 +162,14 @@ class NativePlayerSession(
         viewModel.emit = { event, payload -> emit(event, payload) }
         viewModel.onDismissRequested = { reason ->
             dismiss(reason)
+        }
+        viewModel.onLocalTransport = { playing ->
+            // A stream waiting for its surface opens as last asked, and one that opens paused never plays to let
+            // the screen sleep (see load).
+            pendingConfig?.let {
+                it.stream.autoplay = playing
+                playbackStarted = !playing
+            }
         }
         viewModel.onRotateRequested = {
             val orientation = hostActivity?.resources?.configuration?.orientation
@@ -231,6 +244,9 @@ class NativePlayerSession(
                 viewModel.isMpvEngine = NativeEngineKind.of(config.engine) == NativeEngineKind.MPV
                 this.engine = newEngine
 
+                val accessibility = activity.getSystemService(AccessibilityManager::class.java)
+                viewModel.isTalkBackOn = { accessibility?.isTouchExplorationEnabled == true }
+
                 // Initialize controllers
                 if (!isTv) {
                     val volumeCtrl = SystemVolumeController(activity)
@@ -273,6 +289,7 @@ class NativePlayerSession(
 
                 // Setup Overlay Views on MainActivity
                 setupOverlay(activity, config, isTv)
+                nameOnScreenPeople(activity)
                 // Before the promise answers: JS then sends what it learns next (next episode, episode list,
                 // segments, SyncPlay group), and a config applied once the engine started erased it.
                 viewModel.apply(config)
@@ -475,6 +492,21 @@ class NativePlayerSession(
             }
             setupPiP(activity, config.ui.allowPip)
         }
+    }
+
+    private fun nameOnScreenPeople(activity: Activity) {
+        val model = OnScreenPeopleModel.of(activity) ?: return
+        val copier = PictureCopier()
+        model.picture = { surfaceView?.let { copier.copy(it, videoAreaIn(it)) } }
+        viewModel.nameOnScreenPeople(model)
+    }
+
+    /** mpv draws the bars around the video too; ExoPlayer's surface is the video and nothing else. */
+    private fun videoAreaIn(view: SurfaceView): PictureArea? {
+        if (!viewModel.isMpvEngine) return null
+        val surface = view.holder.surfaceFrame
+        return PictureArea.of(
+            surface.width(), surface.height(), viewModel.videoWidth, viewModel.videoHeight, viewModel.isZoomedToFill)
     }
 
     /**
@@ -788,6 +820,8 @@ class NativePlayerSession(
             if (!isDismissing && !rendererStarted) {
                 // Nothing has played yet, so nothing to reset: an engine that failed to start keeps its error up.
                 pendingConfig = config
+                // As below: a stream that opens paused never plays to let the screen sleep.
+                playbackStarted = !config.stream.autoplay
                 viewModel.apply(config)
                 followCastIfAllowed(hostActivity)
             } else if (!isDismissing) {
@@ -795,8 +829,10 @@ class NativePlayerSession(
                 // true from the previous stream and isPlaying false, that sync
                 // would clear FLAG_KEEP_SCREEN_ON while the replacement stream
                 // is still buffering. Reset the per-stream flag first so the
-                // swap is treated like an initial load.
-                playbackStarted = false
+                // swap is treated like an initial load. A stream that opens
+                // paused never sets it: left false, the screen would stay on
+                // for the whole pause once the loading is over.
+                playbackStarted = !config.stream.autoplay
                 // The PiP window's buttons follow the stream as well as the
                 // play state: a channel loaded over a film has no skip.
                 pipActionsPlaying = null
@@ -831,6 +867,10 @@ class NativePlayerSession(
             matchContentFrameRate(contentFrameRate)
         }
 
+        // A new stream draws on the surface it opens on: the recovery due after a return would load it again at once,
+        // and mpv could fail to open it. Not the same stream: ExoPlayer skips that load, and still needs the recovery.
+        if (loadConfig.url != lastLoadedUrl) mainHandler.removeCallbacks(recoverResumeRunnable)
+        lastLoadedUrl = loadConfig.url
         engine?.load(loadConfig)
 
         // mpv's pause property is global and survives loadfile, and keep-open=
