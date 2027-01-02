@@ -596,6 +596,22 @@ describe("presses", () => {
     expect(shown().positionSec).toBe(97);
   });
 
+  // A skip can be as short as the distance a device counts as near.
+  test("a report from before a short skip does not settle it", async () => {
+    await act({ type: "seek", positionSec: 35 });
+    listed = [playing("film", 31)];
+    await pass(1_000);
+    expect(shown().positionSec).toBe(35);
+    // The next skip starts from there, and the device is only at the first.
+    await act({ type: "seek", positionSec: 40 });
+    listed = [playing("film", 36)];
+    await pass(1_000);
+    expect(shown().positionSec).toBe(40);
+    listed = [playing("film", 41)];
+    await pass(1_000);
+    expect(shown().positionSec).toBe(41);
+  });
+
   test("one the device does not take is let go of", async () => {
     await act({ type: "seek", positionSec: 100 });
     await pass(PLAY_ON_SEEK_HOLD_MS);

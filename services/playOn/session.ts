@@ -240,6 +240,19 @@ export const isNearAsked = (
   played.positionSec <= askedSec + sinceMs / 1000 + PLAY_ON_SEEK_SETTLE_SECONDS;
 
 /**
+ * The device answers a seek from `fromSec`: near where it was asked to go, and no nearer to where it was. A skip can be
+ * as short as what counts as near, and a report from before it must not pass for its answer.
+ */
+export const answersSeek = (
+  played: PlayedItem,
+  askedSec: number,
+  fromSec: number,
+): boolean =>
+  isNearAsked(played, askedSec) &&
+  Math.abs(played.positionSec - askedSec) <=
+    Math.abs(played.positionSec - fromSec);
+
+/**
  * A device asked to play the item it was playing already shows it all along: whether it plays with the tracks asked,
  * those it names.
  */

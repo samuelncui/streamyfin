@@ -29,8 +29,9 @@ struct PlayOnPlayback: Equatable {
 final class PlayOnEngine: RemoteEngine {
   /// Past the 30 s JS takes to answer, so that only a JS that never answers ends a load here.
   static let loadTimeoutMs: Double = 35_000
-  /// A sought position is shown until the device reports this close to it, or this long has passed: a device reports
-  /// every few seconds, and a report from before the seek would bring the bar back.
+  /// A sought position is shown until the device reports this close to it and no closer to where it was sought from, or
+  /// this long has passed: a device reports every few seconds, and a report from before the seek would bring the bar
+  /// back.
   static let seekSettleSec: Double = 5
   static let seekHoldMs: Double = 8_000
   static let noReloadError = "A Play On device has no reload"
@@ -38,7 +39,14 @@ final class PlayOnEngine: RemoteEngine {
 
   private struct Hold {
     let target: Double
+    /// The position shown as it was asked.
+    let from: Double
     let since: Double
+
+    func isAnswered(by position: Double) -> Bool {
+      let distance = abs(position - target)
+      return distance <= PlayOnEngine.seekSettleSec && distance <= abs(position - from)
+    }
   }
 
   private struct Pending {
@@ -90,7 +98,7 @@ final class PlayOnEngine: RemoteEngine {
       saidReady = true
       delegate?.engine(self, didBecomeReadyToSeek: true)
     }
-    if let target = heldTarget, abs(next.positionSec - target) > Self.seekSettleSec {
+    if let held = currentHold, !held.isAnswered(by: next.positionSec) {
       // The bar stays where it was asked to go.
     } else {
       hold = nil
@@ -127,9 +135,9 @@ final class PlayOnEngine: RemoteEngine {
 
   private static func isPaused(_ phase: RemotePhase) -> Bool { phase != .playing && !isLoading(phase) }
 
-  private var heldTarget: Double? {
+  private var currentHold: Hold? {
     guard let hold, now() - hold.since < Self.seekHoldMs else { return nil }
-    return hold.target
+    return hold
   }
 
   private func settle(_ result: CastLoadResult) {
@@ -203,7 +211,7 @@ final class PlayOnEngine: RemoteEngine {
     guard !stopped, capabilities?.seek == true, target.isFinite else { return }
     let duration = getDuration()
     let clamped = max(0, duration > 0 ? min(target, duration) : target)
-    hold = Hold(target: clamped, since: now())
+    hold = Hold(target: clamped, from: getCurrentPosition(), since: now())
     send(.seek(positionSec: clamped))
     // As a published position does: the bar goes there at once.
     delegate?.engine(self, didUpdateProgress: clamped, duration: duration, cacheSeconds: 0)
@@ -217,7 +225,7 @@ final class PlayOnEngine: RemoteEngine {
   var intendedPlayState: Bool { !isPaused() }
   var canChangeSpeed: Bool { false }
   func isPaused() -> Bool { Self.isPaused(phase) }
-  func getCurrentPosition() -> Double { heldTarget ?? state?.positionSec ?? 0 }
+  func getCurrentPosition() -> Double { currentHold?.target ?? state?.positionSec ?? 0 }
   func getDuration() -> Double { state?.durationSec ?? 0 }
   func getSpeed() -> Double { 1 }
 

@@ -54,9 +54,9 @@ export const PLAY_ON_END_MARGIN_SECONDS = 10;
 export const PLAY_ON_ECHO_WAIT_MS = 5_000;
 
 /**
- * A sought position is shown until the device reports one this close to it, or for this long: a report from before the
- * seek would bring the bar back, and a second skip would start from there. The native engines hold it alike
- * (PlayOnEngine.kt and PlayOnEngine.swift).
+ * A sought position is shown until the device reports one this close to it and no closer to where it was sought from, or
+ * for this long: a report from before the seek would bring the bar back, and a second skip would start from there. The
+ * native engines hold it alike (PlayOnEngine.kt and PlayOnEngine.swift).
  */
 export const PLAY_ON_SEEK_SETTLE_SECONDS = 5;
 export const PLAY_ON_SEEK_HOLD_MS = 8_000;

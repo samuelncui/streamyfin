@@ -290,6 +290,14 @@ enum PlayOnTests {
       clock.advance(PlayOnEngine.seekHoldMs)
       engine.publish(playback(53))
       check("theHoldEndsInTime", engine.getCurrentPosition() == 53)
+      engine.seekBy(offset: 5)
+      engine.publish(playback(54))
+      check("aReportFromBeforeAShortSkipDoesNotSettleIt", engine.getCurrentPosition() == 58)
+      engine.seekBy(offset: 5)
+      engine.publish(playback(59))
+      check("norDoesOneFromTheSkipBefore", engine.getCurrentPosition() == 63)
+      engine.publish(playback(64))
+      check("aReportPastAShortSkipSettlesIt", engine.getCurrentPosition() == 64)
 
       sent = []
       engine.pause()

@@ -134,6 +134,22 @@ class PlayOnEngineTest {
     }
 
     @Test
+    fun aReportFromBeforeAShortSkipDoesNotSettleIt() {
+        engine.publish(record())
+
+        engine.seekBy(5.0)
+        engine.publish(record(at = 11.0))
+        assertEquals(15.0, engine.currentPosition, 0.0)
+
+        engine.seekBy(5.0)
+        engine.publish(record(at = 16.0))
+        assertEquals(20.0, engine.currentPosition, 0.0)
+
+        engine.publish(record(at = 21.0))
+        assertEquals(21.0, engine.currentPosition, 0.0)
+    }
+
+    @Test
     fun aSeekNobodyAnswersIsGivenUp() {
         engine.publish(record())
         engine.seekTo(90.0)

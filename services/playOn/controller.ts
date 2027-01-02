@@ -35,6 +35,7 @@ import { describeErrorForLog } from "@/utils/describeErrorForLog";
 import { writeErrorLog } from "@/utils/log";
 import type { PlayOnAccount, PlayOnServer } from "./server";
 import {
+  answersSeek,
   deviceHangs,
   type FollowedDevice,
   followDevice,
@@ -161,7 +162,8 @@ export const createPlayOnController = (deps: PlayOnControllerDeps) => {
   let paused: Asked<boolean> | null = null;
   let volume: Asked<number> | null = null;
   let muted: Asked<boolean> | null = null;
-  let sought: Asked<number> | null = null;
+  /** `from`: the position shown as it was asked. */
+  let sought: (Asked<number> & { from: number }) | null = null;
   let stopAskedAt: number | null = null;
   /** Each device's volume command that waits to go: a drag leaves one with its last level, not one per step. */
   const volumesToSend = new Map<string, { level: number }>();
@@ -324,7 +326,8 @@ export const createPlayOnController = (deps: PlayOnControllerDeps) => {
       if (hadLeft) stopAskedAt = null;
       if (
         sought &&
-        (played.item.Id !== was || isNearAsked(played, sought.value))
+        (played.item.Id !== was ||
+          answersSeek(played, sought.value, sought.from))
       )
         sought = null;
       if (load && answersLoad(played, load)) loaded(load);
@@ -687,7 +690,11 @@ export const createPlayOnController = (deps: PlayOnControllerDeps) => {
         return playstate(PlaystateCommand.PreviousTrack);
       case "seek":
         if (deviceId === target)
-          sought = { value: action.positionSec, at: now() };
+          sought = {
+            value: action.positionSec,
+            at: now(),
+            from: sought?.value ?? followed.played?.positionSec ?? 0,
+          };
         publish();
         return send(deviceId, (to, id) =>
           to.playstate(

@@ -32,8 +32,14 @@ class PlayOnEngine(
     override var playbackResumeIntent = false
     override var onStateChanged: (() -> Unit)? = null
 
-    /** Where a seek was asked to go, kept until the device reports near it (RelayEngine's hold). */
-    private class Hold(val target: Double, val since: Double, val requestId: Long?)
+    /** Where a seek was asked to go and the position shown then, kept until the device answers it (RelayEngine's hold). */
+    private class Hold(val target: Double, val from: Double, val since: Double, val requestId: Long?) {
+        /** Near the target and no nearer to [from]: a skip can be as short as what counts as near. */
+        fun isAnsweredBy(positionSec: Double): Boolean {
+            val distance = abs(positionSec - target)
+            return distance <= PlayerConstants.PLAY_ON_SEEK_SETTLE_SEC && distance <= abs(positionSec - from)
+        }
+    }
 
     private class PendingLoad(val requestId: String, val onResult: (CastLoadResult) -> Unit, val cancelBound: () -> Unit)
 
@@ -74,7 +80,7 @@ class PlayOnEngine(
             saidReady = true
             delegate?.onReadyToSeek()
         }
-        heldTarget?.let { if (abs(positionSec - it) > PlayerConstants.PLAY_ON_SEEK_SETTLE_SEC) return }
+        currentHold?.let { if (!it.isAnsweredBy(positionSec)) return }
         val requestId = hold?.requestId
         hold = null
         if (requestId != null) {
@@ -84,8 +90,8 @@ class PlayOnEngine(
         }
     }
 
-    private val heldTarget: Double?
-        get() = hold?.takeIf { now() - it.since < PlayerConstants.PLAY_ON_SEEK_HOLD_MS }?.target
+    private val currentHold: Hold?
+        get() = hold?.takeIf { now() - it.since < PlayerConstants.PLAY_ON_SEEK_HOLD_MS }
 
     private val isLoading: Boolean
         get() = record.remotePhase == RemotePhase.LOADING || record.remotePhase == RemotePhase.BETWEEN
@@ -159,7 +165,7 @@ class PlayOnEngine(
             return
         }
         val clamped = maxOf(0.0, if (duration > 0) minOf(seconds, duration) else seconds)
-        hold = Hold(clamped, now(), requestId)
+        hold = Hold(clamped, currentPosition, now(), requestId)
         send(PlayOnAction.Seek(clamped))
     }
 
@@ -244,7 +250,7 @@ class PlayOnEngine(
             RemotePhase.PLAYING, RemotePhase.LOADING, RemotePhase.BETWEEN -> false
             else -> true
         }
-    override val currentPosition: Double get() = heldTarget ?: position
+    override val currentPosition: Double get() = currentHold?.target ?: position
     override val duration: Double get() = record.durationSec
     override val isTv = false
 
