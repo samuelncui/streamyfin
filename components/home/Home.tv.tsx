@@ -19,7 +19,13 @@ import {
 import { useAtomValue } from "jotai";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { ActivityIndicator, AppState, FlatList, View } from "react-native";
+import {
+  ActivityIndicator,
+  Animated,
+  AppState,
+  Platform,
+  View,
+} from "react-native";
 import { Button } from "@/components/Button";
 import { Text } from "@/components/common/Text";
 import { InfiniteScrollingCollectionList } from "@/components/home/InfiniteScrollingCollectionList.tv";
@@ -33,12 +39,19 @@ import {
   TVHomeBackdrop,
   type TVHomeBackdropRef,
 } from "@/components/home/TVHomeBackdrop";
+import {
+  isLargeTVHome,
+  TV_HOME_SECTION_GAP,
+} from "@/components/home/tvHeroLayout";
 import { useHomeInitialFocus } from "@/components/home/useHomeInitialFocus";
 import { Loader } from "@/components/Loader";
 import { TVGridRetry } from "@/components/tv/TVGridRetry";
 import { TV_CONTENT_REFRESH_MS } from "@/constants/Query";
 import { getTVContentTop } from "@/constants/TVSizes";
-import { useScaledTVTypography } from "@/constants/TVTypography";
+import {
+  tvTypographyScaleAtom,
+  useScaledTVTypography,
+} from "@/constants/TVTypography";
 import { UPCOMING_HOME_PAGE_SIZE } from "@/constants/Upcoming";
 import useRouter from "@/hooks/useAppRouter";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
@@ -46,6 +59,10 @@ import { useRefreshLibraryOnFocus } from "@/hooks/useRefreshLibraryOnFocus";
 import { useRemapHiddenLibraries } from "@/hooks/useRemapHiddenLibraries";
 import { useInvalidatePlaybackProgressCache } from "@/hooks/useRevalidatePlaybackProgressCache";
 import { useSafeAreaInsets } from "@/hooks/useSafeAreaInsets";
+import {
+  useRequestFailedMessage,
+  useServerUnreachableMessage,
+} from "@/hooks/useServerUnreachableMessage";
 import { useTVContentPolling } from "@/hooks/useTVContentPolling";
 import { useTVItemActionModal } from "@/hooks/useTVItemActionModal";
 import {
@@ -68,7 +85,7 @@ import { isVideoSessionOpen } from "@/utils/videoSession";
 
 const HORIZONTAL_PADDING = scaleSize(60);
 // Generous gap between sections for Apple TV+ aesthetic
-const SECTION_GAP = scaleSize(24);
+const SECTION_GAP = scaleSize(TV_HOME_SECTION_GAP);
 
 type HeroQueryResult = {
   items: BaseItemDto[];
@@ -180,6 +197,12 @@ type HomeListItem =
 export const Home = () => {
   const queryClient = useQueryClient();
   const typography = useScaledTVTypography();
+  // Android scrolls just enough to show the focused poster, which leaves the
+  // name under it off the screen. The markers make it show the whole row. tvOS
+  // does so by itself.
+  const snapsToRows =
+    isLargeTVHome(useAtomValue(tvTypographyScaleAtom)) &&
+    Platform.OS === "android";
   const _router = useRouter();
   const { t } = useTranslation();
   const api = useAtomValue(apiAtom);
@@ -200,6 +223,7 @@ export const Home = () => {
     loading: retryLoading,
     retryCheck,
   } = useNetworkStatus();
+  const unreachableMessage = useServerUnreachableMessage();
   const _invalidateCache = useInvalidatePlaybackProgressCache();
   const { showItemActions } = useTVItemActionModal();
 
@@ -211,6 +235,7 @@ export const Home = () => {
   const userViewsPolling = useTVContentPolling(userViewsKey);
   const {
     data,
+    error,
     errorUpdateCount,
     isLoading: l1,
     refetch: refetchViews,
@@ -236,6 +261,7 @@ export const Home = () => {
   // to keep, the error stays while they are asked for again: query-core goes back to
   // pending meanwhile, and the loader would unmount the Retry that has the focus.
   const e1 = data === undefined && errorUpdateCount > 0;
+  const failedMessage = useRequestFailedMessage(error);
 
   // Fetch hero items (Continue Watching + Next Up combined)
   const heroKey = useMemo(() => ["home", "heroItems", user?.Id], [user?.Id]);
@@ -728,16 +754,42 @@ export const Home = () => {
 
   const keyExtractor = useCallback((item: HomeListItem) => item.key, []);
 
+  // Drives the hero's text on the native side, with no render as it scrolls.
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const onScroll = useMemo(
+    () =>
+      Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+        useNativeDriver: true,
+      }),
+    [scrollY],
+  );
+  // A list that mounts again, after a lost connection say, is back at its top
+  // and sends no scroll event for it. The same list keeps its place, though
+  // Animated attaches this ref again as Home renders.
+  const scrolledListRef = useRef<unknown>(null);
+  const resetScroll = useCallback(
+    (list: unknown) => {
+      if (!list || list === scrolledListRef.current) return;
+      scrolledListRef.current = list;
+      scrollY.setValue(0);
+    },
+    [scrollY],
+  );
+
   const renderListItem = useCallback(
     ({ item }: { item: HomeListItem }) => {
       if (item.type === "hero") {
         return (
-          <View style={{ marginBottom: SECTION_GAP }}>
+          <View
+            style={{ marginBottom: SECTION_GAP }}
+            scrollSnapAlign={snapsToRows ? "start" : undefined}
+          >
             {showHero && heroItems ? (
               <TVHeroCarousel
                 items={heroItems}
                 onItemLongPress={showItemActions}
                 takesInitialFocus={heroTakesInitialFocus}
+                scrollY={scrollY}
               />
             ) : showHeroSkeleton ? (
               <TVHeroCarouselSkeleton />
@@ -779,7 +831,11 @@ export const Home = () => {
         rowsTakeInitialFocus && item.index === 0 && !heroSlotActive;
 
       return (
-        <View style={{ marginBottom: SECTION_GAP }}>
+        <View
+          testID={`tv-home-row-${item.index}`}
+          style={{ marginBottom: SECTION_GAP }}
+          scrollSnapAlign={snapsToRows ? "end" : undefined}
+        >
           <InfiniteScrollingCollectionList
             title={item.section.title}
             queryKey={item.section.queryKey}
@@ -802,6 +858,8 @@ export const Home = () => {
       showHeroSkeleton,
       showItemActions,
       heroTakesInitialFocus,
+      scrollY,
+      snapsToRows,
       rowsTakeInitialFocus,
       heroSlotActive,
       onItemFocus,
@@ -824,7 +882,7 @@ export const Home = () => {
       subtitle = t("home.checking_server_connection_message");
     } else if (!serverConnected) {
       title = t("home.server_unreachable");
-      subtitle = t("home.server_unreachable_message");
+      subtitle = unreachableMessage;
     }
     return (
       <View
@@ -886,6 +944,7 @@ export const Home = () => {
           flex: 1,
           alignItems: "center",
           justifyContent: "center",
+          paddingHorizontal: HORIZONTAL_PADDING,
         }}
       >
         <Text
@@ -906,7 +965,7 @@ export const Home = () => {
             color: "#FFFFFF",
           }}
         >
-          {t("companion_login.error_generic")}
+          {failedMessage}
         </Text>
         <View style={{ marginTop: 24 }}>
           <TVGridRetry onRetry={() => refetchViews()} retrying={l1} />
@@ -926,7 +985,12 @@ export const Home = () => {
       {/* Dynamic backdrop with crossfade - only shown when hero is disabled */}
       {isBackdropVisible && <TVHomeBackdrop ref={backdropRef} />}
 
-      <FlatList
+      <Animated.FlatList
+        testID='tv-home-list'
+        ref={resetScroll}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        snapToAlignment={snapsToRows ? "item" : undefined}
         data={listItems}
         keyExtractor={keyExtractor}
         renderItem={renderListItem}

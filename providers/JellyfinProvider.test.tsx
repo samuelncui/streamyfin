@@ -16,6 +16,7 @@ import {
   SIGN_OUT_SESSION_END_TIMEOUT_MS,
 } from "@/constants/Jellyfin";
 import { PUSH_DEVICE_PATH } from "@/constants/Notifications";
+import { given, request } from "@/test-utils/downloadDoor";
 import { router } from "@/test-utils/expoRouter";
 import { clearMmkv } from "@/test-utils/mmkv";
 import { clearSecureStore, secureStoreValues } from "@/test-utils/secureStore";
@@ -37,6 +38,11 @@ import {
   updateServerLocalConfig,
 } from "@/utils/secureCredentials";
 import { store } from "@/utils/store";
+import {
+  listRecords,
+  putRequest,
+  resetStoreCache,
+} from "./Downloads/store/store";
 import {
   JellyfinProvider,
   redirectForAuth,
@@ -67,6 +73,18 @@ jest.mock("@/hooks/useSeerr", () => {
   };
   return { SeerrApi: class {}, useSeerr: () => seerr };
 });
+// A refused sign-in names the header at fault.
+jest.mock(
+  "react-i18next",
+  () => jest.requireActual("@/test-utils/i18next").translationWithValuesModule,
+);
+jest.mock(
+  "@/modules/background-downloader/src/BackgroundDownloaderModule",
+  () =>
+    jest
+      .requireActual("@/test-utils/backgroundDownloader")
+      .nativeDownloaderModule(),
+);
 // The TV home screen tiles live in native modules.
 jest.mock("@/utils/tvDiscovery/sync", () => ({
   clearTVDiscoverySafely: () => {},
@@ -216,6 +234,7 @@ const saveAccountOfMovedServer = async () => {
 
 beforeEach(() => {
   clearMmkv();
+  resetStoreCache();
   clearSecureStore();
   store.set(apiAtom, null);
   store.set(userAtom, null);
@@ -1028,6 +1047,144 @@ describe("JellyfinProvider account switch", () => {
     await waitFor(() => expect(storage.getString("token")).toBeUndefined());
   });
 
+  // Saved by a build that took any character: it goes on no request now, and
+  // the gateway that wants it refuses the app, not the token.
+  const savedHeaderCannotBeSent = () =>
+    storage.set(
+      "previousServers",
+      JSON.stringify(
+        getPreviousServers().map((saved) => ({
+          ...saved,
+          customHeaders: [{ key: "X-Gateway", value: "clé", enabled: true }],
+        })),
+      ),
+    );
+
+  it.each([401, 403])(
+    "keeps a saved account the gateway answers %i for a header not sent, and says so",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onGet(`${SERVER}/Users/Me`).reply(status);
+
+      await act(() =>
+        expect(
+          provider.loginWithSavedCredential(SERVER, OTHER_USER.Id),
+        ).rejects.toThrow("custom_headers.not_sent: X-Gateway"),
+      );
+
+      expect(await getAccountCredential(SERVER, OTHER_USER.Id)).toMatchObject({
+        token: OTHER_TOKEN,
+      });
+    },
+  );
+
+  it("stays signed in when the gateway refuses the app for a header not sent", async () => {
+    await saveAccount();
+    await signedInWithAnotherAccountSaved();
+    savedHeaderCannotBeSent();
+    server.onGet(`${SERVER}/Items`).reply(401);
+
+    await act(async () => {
+      await store
+        .get(apiAtom)
+        ?.axiosInstance.get(`${SERVER}/Items`)
+        .catch(() => {});
+    });
+
+    expect(storage.getString("token")).toBe(TOKEN);
+  });
+
+  it("signs out on a 401 again once that header is corrected", async () => {
+    await signedInWithAnotherAccountSaved();
+    savedHeaderCannotBeSent();
+    const refusedRequest = () =>
+      act(async () => {
+        await store
+          .get(apiAtom)
+          ?.axiosInstance.get(`${SERVER}/Items`)
+          .catch(() => {});
+      });
+    server.onGet(`${SERVER}/Items`).reply(401);
+    await refusedRequest();
+    expect(storage.getString("token")).toBe(TOKEN);
+
+    updateServerCustomHeaders(SERVER, [
+      { key: "X-Gateway", value: "cle", enabled: true },
+    ]);
+    await refusedRequest();
+
+    await waitFor(() => expect(storage.getString("token")).toBeUndefined());
+  });
+
+  it.each([401, 403])(
+    "names the header not sent when the gateway answers a password with %i",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onPost(`${SERVER}/Users/AuthenticateByName`).reply(status);
+
+      await act(() =>
+        expect(
+          provider.loginWithPassword(SERVER, OTHER_USER.Name, "secret"),
+        ).rejects.toThrow("custom_headers.not_sent: X-Gateway"),
+      );
+    },
+  );
+
+  it.each([401, 403])(
+    "names the header not sent when the gateway answers the sign-in form with %i",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onPost(`${SERVER}/Users/AuthenticateByName`).reply(status);
+
+      await act(() =>
+        expect(provider.signIn(OTHER_USER.Name, "secret")).rejects.toThrow(
+          "custom_headers.not_sent: X-Gateway",
+        ),
+      );
+    },
+  );
+
+  it.each([401, 403])(
+    "names the header not sent when the gateway answers Quick Connect with %i",
+    async (status) => {
+      const provider = await signedInWithAnotherAccountSaved();
+      savedHeaderCannotBeSent();
+      server.onPost(`${SERVER}/QuickConnect/Initiate`).reply(status);
+
+      await act(() =>
+        expect(provider.initiateQuickConnect()).rejects.toThrow(
+          "custom_headers.not_sent: X-Gateway",
+        ),
+      );
+    },
+  );
+
+  // The screens tell from this 401 that Quick Connect is turned off.
+  it("leaves the server's own answer to Quick Connect when every header is sent", async () => {
+    const provider = await signedInWithAnotherAccountSaved();
+    server.onPost(`${SERVER}/QuickConnect/Initiate`).reply(401);
+
+    await act(() =>
+      expect(provider.initiateQuickConnect()).rejects.toMatchObject({
+        response: { status: 401 },
+      }),
+    );
+  });
+
+  it("does not blame a header for a wrong password when every one is sent", async () => {
+    const provider = await signedInWithAnotherAccountSaved();
+    server.onPost(`${SERVER}/Users/AuthenticateByName`).reply(401);
+
+    await act(() =>
+      expect(
+        provider.loginWithPassword(SERVER, OTHER_USER.Name, "wrong"),
+      ).rejects.toThrow("Request failed with status code 401"),
+    );
+  });
+
   it("keeps the token of a saved account it switches away from", async () => {
     await saveAccount();
     const provider = await signedInWithAnotherAccountSaved();
@@ -1120,6 +1277,31 @@ describe("JellyfinProvider saved account removal", () => {
         (end.headers as Record<string, unknown>)?.["CF-Access-Client-Secret"],
       ).toBe("gateway-secret");
     }
+  });
+
+  // Its local address is only known from the list, and a title can have been asked for there.
+  it("gives up the unfinished downloads of a server the user removes, and only those", async () => {
+    await saveAccount();
+    updateServerLocalConfig(SERVER, {
+      localUrl: LOCAL_SERVER,
+      homeWifiSSIDs: [],
+      enabled: true,
+    });
+    given("queued");
+    given("queued", { itemId: "at-home" });
+    putRequest(request("at-home", { serverUrl: LOCAL_SERVER }));
+    given("queued", { itemId: "elsewhere" });
+    putRequest(request("elsewhere", { serverUrl: OTHER_SERVER }));
+    given("done", { itemId: "finished" });
+    const provider = await renderProvider();
+
+    await act(() => provider.removeSavedServer(SERVER));
+
+    expect(getPreviousServers()).toEqual([]);
+    expect(listRecords().map(({ itemId }) => itemId)).toEqual([
+      "elsewhere",
+      "finished",
+    ]);
   });
 
   it.each([

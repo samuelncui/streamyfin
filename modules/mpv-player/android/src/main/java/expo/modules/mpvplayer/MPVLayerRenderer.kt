@@ -60,6 +60,7 @@ class MPVLayerRenderer(
 
         // Shown under the player's own "Playback error" title, like ExoPlayer's messages.
         internal const val LOAD_FAILED_ERROR = "mpv could not load the media"
+        internal const val START_FAILED_ERROR = "Failed to start renderer"
 
         // Property observation format types
         const val MPV_FORMAT_NONE = 0
@@ -438,7 +439,7 @@ class MPVLayerRenderer(
             onStarted()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start MPV renderer: ${e.message}")
-            delegate?.onError("Failed to start renderer: ${e.message}")
+            delegate?.onError("$START_FAILED_ERROR: ${e.message}")
             if (mpv != null) {
                 isRunning = true
                 stop()
@@ -1177,12 +1178,14 @@ class MPVLayerRenderer(
         } else {
             player.setPropertyInt("sid", trackId)
         }
-        applyBidiModeFor(player, trackId)
+        applyTrackCodec(player, trackId)
     }
 
-    private fun applyBidiModeFor(player: MPVLib, trackId: Int) {
-        val isAss = trackId >= 0 && subtitleCodecFor(player, trackId).let { it == "ass" || it == "ssa" }
+    private fun applyTrackCodec(player: MPVLib, trackId: Int) {
+        val codec = if (trackId >= 0) subtitleCodecFor(player, trackId) else null
+        val isAss = codec == "ass" || codec == "ssa"
         player.setPropertyString("sub-ass-style-overrides", if (isAss) "Encoding=-1" else "")
+        player.subtitleScale.trackChanged(codec)
     }
 
     private fun subtitleCodecFor(player: MPVLib, trackId: Int): String? {
@@ -1201,7 +1204,7 @@ class MPVLayerRenderer(
 
     private fun deselectSubtitles(player: MPVLib) {
         player.setPropertyString("sid", "no")
-        applyBidiModeFor(player, -1)
+        applyTrackCodec(player, -1)
     }
     
     override fun getCurrentSubtitleTrack(): Int {
@@ -1215,7 +1218,7 @@ class MPVLayerRenderer(
         val flag = if (select) "select" else "cached"
         controlForFile {
             it.command(arrayOf("sub-add", mpvAddress(url), flag))
-            if (select) applyBidiModeFor(it, it.getPropertyInt("sid") ?: -1)
+            if (select) applyTrackCodec(it, it.getPropertyInt("sid") ?: -1)
         }
         // Track runtime side-loads too, so they survive a resume-recovery
         // reload just like external subs passed to load().
@@ -1231,7 +1234,7 @@ class MPVLayerRenderer(
     }
     
     override fun setSubtitleScale(scale: Double) {
-        control { it.setPropertyDouble("sub-scale", scale) }
+        control { it.subtitleScale.set(scale) }
     }
 
     override fun setSubtitleDelay(seconds: Double) {

@@ -51,11 +51,15 @@ const {
   migrateStillWatchingSetting,
   pluginSettingsAccountAtom,
   pluginSettingsAtom,
+  readPluginValue,
+  recordDefaultsReset,
   redactPluginSettings,
   settingsAtom,
   useSettings,
   VideoPlayer,
 } = require("./settings") as typeof import("./settings");
+const { resetPlan } =
+  require("@/utils/settings/reset") as typeof import("@/utils/settings/reset");
 const { apiAtom, userAtom } =
   require("@/utils/atoms/api") as typeof import("@/utils/atoms/api");
 
@@ -866,13 +870,162 @@ describe("loading the settings", () => {
 
     const expected = {
       byKind: {},
-      byTarget: { "device-a": "4 Mb/s" },
+      byTarget: { "device-a": "4 Mbps" },
       known: [{ id: "device-a", name: "Living room", kind: "cast" }],
     };
     expect(store.get(settingsAtom)?.remotePlaybackQuality).toEqual(expected);
     expect(
       JSON.parse(storage.getString(SETTINGS_KEY) ?? "{}").remotePlaybackQuality,
     ).toEqual(expected);
+  });
+});
+
+describe("the TV display size", () => {
+  const store = getDefaultStore();
+  const displaySize = () => store.get(effectiveSettingsAtom).tvTypographyScale;
+
+  beforeEach(() => {
+    clearMmkv();
+    store.set(settingsAtom, null);
+  });
+
+  afterEach(() => {
+    store.set(settingsAtom, null);
+    store.set(pluginSettingsAtom, undefined);
+  });
+
+  test("is medium on a first launch", async () => {
+    await renderHook(() => useSettings());
+
+    expect(displaySize()).toBe("default");
+  });
+
+  test.each(["small", "large", "extraLarge"])(
+    "stays %s for a viewer who has it",
+    async (size) => {
+      storage.set(SETTINGS_KEY, JSON.stringify({ tvTypographyScale: size }));
+      await renderHook(() => useSettings());
+
+      expect(displaySize()).toBe(size);
+    },
+  );
+
+  test("is the one the admin locked", async () => {
+    await renderHook(() => useSettings());
+    await act(async () => {
+      store.set(pluginSettingsAtom, {
+        tvTypographyScale: { locked: true, value: "large" },
+      } as never);
+    });
+
+    expect(displaySize()).toBe("large");
+  });
+
+  describe("on a server with the plugin", () => {
+    type Served = { locked: boolean; value: string };
+
+    /** Signs in, and hands back what the settings page would call. */
+    const signIn = async (served: Served) => {
+      let sent = served;
+      store.set(apiAtom, {
+        getStreamyfinPluginSettings: async () => ({ tvTypographyScale: sent }),
+      } as never);
+      store.set(userAtom, { Id: "bob", ServerId: "home" } as never);
+      const { result } = await renderHook(() => useSettings());
+      const refresh = () =>
+        act(async () => {
+          await result.current.refreshStreamyfinPluginSettings();
+        });
+      await refresh();
+      return {
+        choose: (tvTypographyScale: string) =>
+          act(async () => {
+            result.current.updateSettings({ tvTypographyScale } as never);
+          }),
+        serve: (next: Served) => {
+          sent = next;
+          return refresh();
+        },
+        reset: () =>
+          act(async () => {
+            const { pluginSettings, settings } = result.current;
+            const plan = resetPlan("interface", {
+              settings,
+              stored: store.get(settingsAtom),
+              plugin: pluginSettings,
+              platform: "androidtv",
+              normalize: readPluginValue,
+            } as never);
+            result.current.updateSettings(plan.app);
+            recordDefaultsReset(plan.keys, pluginSettings, "home:bob");
+          }),
+        refresh,
+      };
+    };
+
+    afterEach(async () => {
+      await cleanup();
+      store.set(apiAtom, null);
+      store.set(userAtom, null);
+      store.set(pluginSettingsAccountAtom, null);
+    });
+
+    // The plugin sends its own "default" to every server, chosen or not.
+    test("stays medium when the plugin sends its own default", async () => {
+      await signIn({ locked: false, value: "default" });
+
+      expect(displaySize()).toBe("default");
+    });
+
+    test.each(["small", "large", "extraLarge"])(
+      "is the %s the admin proposes",
+      async (size) => {
+        await signIn({ locked: false, value: size });
+
+        expect(displaySize()).toBe(size);
+      },
+    );
+
+    test("is the size the admin locks, until the lock goes", async () => {
+      const { serve } = await signIn({ locked: true, value: "large" });
+      expect(displaySize()).toBe("large");
+
+      await serve({ locked: false, value: "default" });
+      expect(displaySize()).toBe("default");
+    });
+
+    // Unlocked, that value is ignored. Locked, it is the admin's choice.
+    test("is the medium the admin locks, over the viewer's own size", async () => {
+      storage.set(SETTINGS_KEY, JSON.stringify({ tvTypographyScale: "large" }));
+      const { serve } = await signIn({ locked: true, value: "default" });
+      expect(displaySize()).toBe("default");
+
+      await serve({ locked: false, value: "default" });
+      expect(displaySize()).toBe("large");
+    });
+
+    test.each(["small", "large", "extraLarge"])(
+      "stays %s for a viewer who has it",
+      async (size) => {
+        storage.set(SETTINGS_KEY, JSON.stringify({ tvTypographyScale: size }));
+        await signIn({ locked: false, value: "default" });
+
+        expect(displaySize()).toBe(size);
+      },
+    );
+
+    test("goes back to medium on a reset, and stays there", async () => {
+      const { choose, refresh, reset } = await signIn({
+        locked: false,
+        value: "default",
+      });
+      await choose("small");
+      expect(displaySize()).toBe("small");
+
+      await reset();
+      await refresh();
+      expect(displaySize()).toBe("default");
+    });
   });
 });
 
@@ -955,9 +1108,26 @@ describe("the default quality", () => {
     } as unknown as PluginLockableSettings);
 
     expect(effectiveQuality()).toEqual(
-      expect.objectContaining({ key: "8 Mb/s", value: 8_000_000 }),
+      expect.objectContaining({ key: "8 Mbps", value: 8_000_000 }),
     );
   });
+
+  // The plugin still offers the caps of the list before jellyfin-web's.
+  test.each([
+    [2_000_000, "1.5 Mbps", 1_500_000],
+    [250_000, "420 kbps", 420_000],
+    ["4 Mb/s", "4 Mbps", 4_000_000],
+    [40_000_000, "40 Mbps", 40_000_000],
+  ])(
+    "is the closest one offered when the plugin locks %s",
+    (sent, key, value) => {
+      store.set(pluginSettingsAtom, {
+        defaultBitrate: { locked: true, value: sent },
+      } as unknown as PluginLockableSettings);
+
+      expect(effectiveQuality()).toEqual({ key, value });
+    },
+  );
 
   test("is Max when the plugin locks Max over the user's Auto", () => {
     store.set(settingsAtom, {
@@ -1086,7 +1256,7 @@ describe("a remote quality the admin locked", () => {
     const quality = store.get(effectiveSettingsAtom).remotePlaybackQuality;
 
     expect(quality).toEqual({
-      byKind: { cast: "4 Mb/s" },
+      byKind: { cast: "4 Mbps" },
       byTarget: {},
       known: [],
     });
@@ -1104,7 +1274,7 @@ describe("a remote quality the admin locked", () => {
     [
       "some subfields",
       { byKind: { cast: "4 Mb/s" }, byTarget: null, known: null },
-      { byKind: { cast: "4 Mb/s" }, byTarget: {}, known: [] },
+      { byKind: { cast: "4 Mbps" }, byTarget: {}, known: [] },
     ],
     [
       "all subfields",
@@ -1125,7 +1295,7 @@ describe("a remote quality the admin locked", () => {
         byTarget: { "device-a": "4 Mb/s", "device-b": 4_000_000 },
         known: [],
       },
-      { byKind: {}, byTarget: { "device-a": "4 Mb/s" }, known: [] },
+      { byKind: {}, byTarget: { "device-a": "4 Mbps" }, known: [] },
     ],
     // The settings page reads every entry's id and shows its name: one null, or
     // a name React cannot render, hid the whole section.
@@ -1209,7 +1379,7 @@ describe("a remote quality that is not an object at all", () => {
   ])("unlocked %s leaves the user's own receivers alone", async (_l, junk) => {
     const userQuality = {
       byKind: {},
-      byTarget: { "device-a": "8 Mb/s" },
+      byTarget: { "device-a": "8 Mbps" },
       known: [{ id: "device-a", name: "Living room", kind: "cast" as const }],
     };
     const migrated = await fetchPluginSettings({

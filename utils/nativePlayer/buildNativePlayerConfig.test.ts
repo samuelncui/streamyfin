@@ -432,7 +432,7 @@ describe("the native player's quality", () => {
   });
 
   test("plays live television that names no quality uncapped under a fixed default", async () => {
-    await build(undefined, { key: "4 Mb/s", value: 4_000_000 }, CHANNEL);
+    await build(undefined, { key: "4 Mbps", value: 4_000_000 }, CHANNEL);
 
     expect(askedBitrate()).toBeUndefined();
   });
@@ -506,15 +506,23 @@ describe("the native player's quality", () => {
         selected: false,
       }),
       expect.objectContaining({
-        label: "8 Mb/s",
-        jellyfinIndex: 8_000_000,
+        label: "120 Mbps",
+        jellyfinIndex: 120_000_000,
         selected: false,
       }),
-      expect.objectContaining({ label: "4 Mb/s", selected: false }),
-      expect.objectContaining({ label: "2 Mb/s", selected: false }),
-      expect.objectContaining({ label: "1 Mb/s", selected: false }),
-      expect.objectContaining({ label: "500 Kb/s", selected: false }),
-      expect.objectContaining({ label: "250 Kb/s", selected: false }),
+      expect.objectContaining({ label: "80 Mbps", selected: false }),
+      expect.objectContaining({ label: "60 Mbps", selected: false }),
+      expect.objectContaining({ label: "40 Mbps", selected: false }),
+      expect.objectContaining({ label: "20 Mbps", selected: false }),
+      expect.objectContaining({ label: "15 Mbps", selected: false }),
+      expect.objectContaining({ label: "10 Mbps", selected: false }),
+      expect.objectContaining({ label: "8 Mbps", selected: false }),
+      expect.objectContaining({ label: "6 Mbps", selected: false }),
+      expect.objectContaining({ label: "4 Mbps", selected: false }),
+      expect.objectContaining({ label: "3 Mbps", selected: false }),
+      expect.objectContaining({ label: "1.5 Mbps", selected: false }),
+      expect.objectContaining({ label: "720 kbps", selected: false }),
+      expect.objectContaining({ label: "420 kbps", selected: false }),
     ]);
   });
 
@@ -629,13 +637,13 @@ describe("the native player's quality, when the request names none", () => {
   });
 
   test("is the default one when it is a fixed quality", async () => {
-    const built = await build({ key: "8 Mb/s", value: 8_000_000 });
+    const built = await build({ key: "8 Mbps", value: 8_000_000 });
 
     expect(mockDetectBitrate).not.toHaveBeenCalled();
     expect(askedBitrate()).toBe(8_000_000);
-    expect(built?.config.tracks?.quality?.[2]).toEqual(
-      expect.objectContaining({ label: "8 Mb/s", selected: true }),
-    );
+    expect(
+      built?.config.tracks?.quality?.filter(({ selected }) => selected),
+    ).toEqual([expect.objectContaining({ label: "8 Mbps" })]);
   });
 
   test("is no cap when the default is Max", async () => {
@@ -1142,7 +1150,7 @@ describe("buildOnScreenPeople", () => {
   });
 });
 
-// Only the Apple player finds faces, and a download has no portraits to compare them with.
+// A download has no portraits to compare the faces with.
 describe("the cast in the native player's config", () => {
   const cast: BaseItemDto["People"] = [
     { Id: "a", Name: "Ann", Type: "Actor", PrimaryImageTag: "t" },
@@ -1182,17 +1190,16 @@ describe("the cast in the native player's config", () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  it("goes along on iOS, online", async () => {
-    expect((await sentPeople())?.map((person) => person.id)).toEqual(["a"]);
-  });
+  it.each(["ios", "android"] as const)(
+    "goes along on %s, online",
+    async (os) => {
+      jest.replaceProperty(Platform, "OS", os);
+
+      expect((await sentPeople())?.map((person) => person.id)).toEqual(["a"]);
+    },
+  );
 
   it("stays behind offline", async () => {
     expect(await sentPeople({ offline: true })).toBeUndefined();
-  });
-
-  it("stays behind on Android", async () => {
-    jest.replaceProperty(Platform, "OS", "android");
-
-    expect(await sentPeople()).toBeUndefined();
   });
 });

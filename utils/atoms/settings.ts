@@ -53,7 +53,7 @@ import {
   withAccountRecord,
 } from "@/utils/accountSettings";
 import { apiAtom, userAtom } from "@/utils/atoms/api";
-import { AUTO_BITRATE, PLAYBACK_BITRATES } from "@/utils/bitrate";
+import { AUTO_BITRATE, toOfferedBitrate } from "@/utils/bitrate";
 import {
   NO_REMOTE_QUALITY,
   type RemotePlaybackQuality,
@@ -118,7 +118,7 @@ export const ScreenOrientationEnum: Record<
 };
 
 export type LibraryOptions = {
-  display: "row" | "list";
+  display: "row" | "list" | "grid";
   cardStyle: "compact" | "detailed";
   imageStyle: "poster" | "cover";
   showTitles: boolean;
@@ -205,10 +205,13 @@ const normalizePluginValue = (
     if (value === null || value === undefined) return value;
     if (!isPlainObject(value)) return undefined;
     // A quality is a key, which the settings page shows as is when it does not offer it: anything else threw there.
+    // One of the list before this one, which the plugin still sends, is read as the closest offered now.
     const keysOnly = (map: unknown) =>
       isPlainObject(map)
         ? Object.fromEntries(
-            Object.entries(map).filter(([, key]) => typeof key === "string"),
+            Object.entries(map)
+              .filter(([, key]) => typeof key === "string")
+              .map(([id, key]) => [id, toOfferedBitrate(key)?.key ?? key]),
           )
         : {};
     return {
@@ -235,16 +238,15 @@ const normalizePluginValue = (
       "value" in defaultVal
     ) {
       // defaultBitrate needs a lookup because its keys are human-readable
-      // (e.g. "8 Mb/s") that can't be derived from the raw value (e.g. 8000000).
+      // (e.g. "8 Mbps") that can't be derived from the raw value (e.g. 8000000).
       // Anything else falls back to a key of String(value).
       if (settingsKey === "defaultBitrate") {
         // Jellyfin leaves a null out of the plugin's JSON, so a default
         // without a value is the one the plugin ships: the app's own, Auto.
         // The plugin names Max by its key, which the lookup below finds.
         if (value === undefined || value === null) return AUTO_BITRATE;
-        const match = PLAYBACK_BITRATES.find(
-          (b) => b.key === value || b.value === value,
-        );
+        // It still sends the caps of the list before this one, too.
+        const match = toOfferedBitrate(value);
         if (match) return match;
       }
       return { key: String(value), value };
@@ -1157,6 +1159,20 @@ const migratePluginSettings = (
     } else {
       delete migrated.remotePlaybackQuality;
     }
+  }
+  // The plugin sends its own "default" for the display size to every server,
+  // so unlocked it does not tell an admin's choice from nobody's: applied, it
+  // would replace the size a viewer picked. An admin who wants that size locks
+  // it.
+  const displaySize = migrated.tvTypographyScale as
+    | Lockable<unknown>
+    | undefined;
+  if (
+    displaySize &&
+    !displaySize.locked &&
+    displaySize.value === TVTypographyScale.Default
+  ) {
+    delete migrated.tvTypographyScale;
   }
   const legacy = migrated.showTVHeroCarousel;
   if (migrated.showHeroCarousel === undefined && legacy !== undefined) {

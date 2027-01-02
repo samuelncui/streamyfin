@@ -163,7 +163,7 @@ private fun CenterControlsContent(
             ) {
                 Icon(
                     imageVector = Icons.Default.SkipPrevious,
-                    contentDescription = "Previous Episode",
+                    contentDescription = viewModel.strings.get("previousEpisode", "Previous Episode"),
                     tint = Color.White,
                     modifier = Modifier.size(24.dp)
                 )
@@ -190,7 +190,7 @@ private fun CenterControlsContent(
                     forward = false,
                     seconds = viewModel.uiOptions.seekBackwardSec,
                     tint = Color.White,
-                    contentDescription = "Seek Backward",
+                    contentDescription = viewModel.strings.get("skipBack", "Skip Back"),
                     modifier = Modifier.size(30.dp)
                 )
             }
@@ -215,7 +215,7 @@ private fun CenterControlsContent(
                     forward = true,
                     seconds = viewModel.uiOptions.seekForwardSec,
                     tint = Color.White,
-                    contentDescription = "Seek Forward",
+                    contentDescription = viewModel.strings.get("skipForward", "Skip Forward"),
                     modifier = Modifier.size(30.dp)
                 )
             }
@@ -245,7 +245,7 @@ private fun CenterControlsContent(
             ) {
                 Icon(
                     imageVector = Icons.Default.SkipNext,
-                    contentDescription = "Next Episode",
+                    contentDescription = viewModel.strings.get("nextEpisode", "Next Episode"),
                     tint = Color.White,
                     modifier = Modifier.size(24.dp)
                 )

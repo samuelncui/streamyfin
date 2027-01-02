@@ -40,6 +40,8 @@ export type OnPictureInPictureChangePayload = {
 export type OnPlaybackEndEventPayload = {
   /** The video is in its window, and not on its way back to the player. */
   isInPictureInPicture: boolean;
+  /** The window is opening: `onPictureInPictureChange` says how that went. */
+  isPictureInPictureStarting: boolean;
 };
 
 export type NowPlayingMetadata = {
@@ -135,6 +137,13 @@ export type MpvPlayerViewProps = {
    * back to the start of the stream.
    */
   liveStream?: boolean;
+  /**
+   * Apple TV: the view takes the next Menu press and sends `onMenuPress`, where
+   * UIKit would close the player before JavaScript hears of it. One press for
+   * each time this turns on, so a second Menu always closes the player.
+   */
+  takesMenuPress?: boolean;
+  onMenuPress?: () => void;
   onLoad?: (event: { nativeEvent: OnLoadEventPayload }) => void;
   onPlaybackStateChange?: (event: {
     nativeEvent: OnPlaybackStateChangePayload;

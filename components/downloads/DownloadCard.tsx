@@ -17,19 +17,16 @@ import { useDownload } from "@/providers/DownloadProvider";
 import { calculateSmoothedETA } from "@/providers/Downloads/hooks/useDownloadSpeedCalculator";
 import { useDownloadStalled } from "@/providers/Downloads/hooks/useDownloadStalled";
 import { JobStatus } from "@/providers/Downloads/types";
-import { estimateTranscodeSize } from "@/utils/downloadSize";
+import {
+  downloadSizeLabel,
+  readableDownloadSize,
+  sizeOfDownload,
+} from "@/utils/downloadSize";
 import { storage } from "@/utils/mmkv";
 import { formatTimeString } from "@/utils/time";
 
 const bytesToMB = (bytes: number) => {
   return bytes / 1024 / 1024;
-};
-
-const formatBytes = (bytes: number): string => {
-  if (bytes >= 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
 };
 
 interface DownloadCardProps extends TouchableOpacityProps {
@@ -72,27 +69,34 @@ export const DownloadCard = ({ process, ...props }: DownloadCardProps) => {
     return formatTimeString(secondsRemaining, "s");
   }, [process?.id, process?.bytesDownloaded, process?.estimatedTotalSizeBytes]);
 
-  const estimatedSize = useMemo(() => {
-    if (process?.estimatedTotalSizeBytes)
-      return process.estimatedTotalSizeBytes;
+  const isTranscoding = process?.isTranscoding || false;
 
-    return estimateTranscodeSize(
-      process?.maxBitrate?.value,
-      process?.mediaSource?.Bitrate,
-      process?.item?.RunTimeTicks,
+  const totalSize = useMemo(() => {
+    if (process?.estimatedTotalSizeBytes) {
+      return {
+        bytes: process.estimatedTotalSizeBytes,
+        isEstimate: isTranscoding,
+      };
+    }
+    // Before the first bytes: what the sheet said of it.
+    return (
+      process?.item &&
+      sizeOfDownload(process.item, process.mediaSource, {
+        maxBitrate: process.maxBitrate?.value,
+        isTranscoded: isTranscoding || !!process.mediaSource?.TranscodingUrl,
+      })
     );
   }, [
     process?.maxBitrate?.value,
-    process?.mediaSource?.Bitrate,
-    process?.item?.RunTimeTicks,
+    process?.mediaSource,
+    process?.item,
     process?.estimatedTotalSizeBytes,
+    isTranscoding,
   ]);
-
-  const isTranscoding = process?.isTranscoding || false;
 
   const downloadedAmount = useMemo(() => {
     if (!process?.bytesDownloaded) return null;
-    return formatBytes(process.bytesDownloaded);
+    return readableDownloadSize(process.bytesDownloaded);
   }, [process?.bytesDownloaded]);
 
   const base64Image = useMemo(() => {
@@ -126,6 +130,12 @@ export const DownloadCard = ({ process, ...props }: DownloadCardProps) => {
   const activeSpeed =
     isMoving && (process.speed ?? 0) > 0 ? process.speed : undefined;
   const activeEta = isMoving ? eta : null;
+  const typeLabel =
+    process.item.Type === "Movie"
+      ? t("common.movie")
+      : process.item.Type === "Episode"
+        ? t("common.episode")
+        : t("common.video");
 
   return (
     <TouchableOpacity
@@ -178,7 +188,7 @@ export const DownloadCard = ({ process, ...props }: DownloadCardProps) => {
             </View>
           )}
           <View className='shrink mb-1 flex-1 pr-12'>
-            <Text className='text-xs opacity-50'>{process.item.Type}</Text>
+            <Text className='text-xs opacity-50'>{typeLabel}</Text>
             <Text className='font-semibold shrink'>{process.item.Name}</Text>
             <Text className='text-xs opacity-50'>
               {process.item.ProductionYear}
@@ -204,9 +214,7 @@ export const DownloadCard = ({ process, ...props }: DownloadCardProps) => {
               {downloadedAmount && (
                 <Text className='text-xs opacity-75'>
                   {downloadedAmount}
-                  {estimatedSize
-                    ? ` / ${isTranscoding ? "~" : ""}${formatBytes(estimatedSize)}`
-                    : ""}
+                  {totalSize ? ` / ${downloadSizeLabel(t, totalSize)}` : ""}
                 </Text>
               )}
             </View>

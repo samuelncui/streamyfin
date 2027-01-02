@@ -1457,7 +1457,7 @@ describe("tracks and quality from the remote player", () => {
     );
     expect(
       store.get(settingsAtom)?.remotePlaybackQuality?.byTarget[livingRoom.id],
-    ).toBe("4 Mb/s");
+    ).toBe("4 Mbps");
     expect(checked(lastMenus().quality ?? [])).toEqual([4_000_000]);
   });
 
@@ -1479,12 +1479,12 @@ describe("tracks and quality from the remote player", () => {
       await render(<RemotePlayerController />);
       await pickQuality(4_000_000);
       mockCast.reloadAnswer = { outcome, error: "playback_info_failed" };
-      await pickQuality(2_000_000);
+      await pickQuality(3_000_000);
 
       expect(checked(lastMenus().quality ?? [])).toEqual([4_000_000]);
       expect(
         store.get(settingsAtom)?.remotePlaybackQuality?.byTarget[livingRoom.id],
-      ).toBe("4 Mb/s");
+      ).toBe("4 Mbps");
       expect(mockPlayer.remoteFailures.at(-1)).toEqual({
         message,
         canPlayHere: true,
@@ -1507,7 +1507,7 @@ describe("tracks and quality from the remote player", () => {
     async (outcome) => {
       const finish = reloadLater();
       await render(<RemotePlayerController />);
-      await pickQuality(2_000_000);
+      await pickQuality(3_000_000);
       expect(mockPlayer.trackMenuUpdates).toEqual([]);
       await pickQuality(4_000_000);
       await finish(outcome);
@@ -1521,7 +1521,7 @@ describe("tracks and quality from the remote player", () => {
     const queued = reloadLater();
     await render(<RemotePlayerController />);
     await pickQuality(4_000_000);
-    await pickQuality(2_000_000);
+    await pickQuality(3_000_000);
     await first("loaded");
     await queued("failed");
     expect(checked(lastMenus()?.quality ?? [])).toEqual([4_000_000]);
@@ -1957,11 +1957,15 @@ describe("technical info from the remote player", () => {
     );
     expect(mockPlayer.technicalInfoUpdates[0]).toEqual(
       expect.arrayContaining([
-        { label: "player.technical_info.play_method", value: "Transcoding" },
+        {
+          label: "player.technical_info.play_method",
+          value: "home.downloads.transcoding",
+        },
         { label: "player.technical_info.video_codec", value: "H.264" },
         {
           label: "player.technical_info.transcode_reasons",
-          value: "Bitrate exceeds limit",
+          value:
+            "item_card.download.transcode_reasons.container_bitrate_exceeds_limit",
         },
       ]),
     );
@@ -2016,7 +2020,12 @@ describe("technical info from the remote player", () => {
 
     await waitFor(() =>
       expect(mockPlayer.technicalInfoUpdates).toEqual([
-        [{ label: "player.technical_info.play_method", value: "Transcoding" }],
+        [
+          {
+            label: "player.technical_info.play_method",
+            value: "home.downloads.transcoding",
+          },
+        ],
       ]),
     );
     // The local log is exported to public issues: the failed request's headers stay out of it.

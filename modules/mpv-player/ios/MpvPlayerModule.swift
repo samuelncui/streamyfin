@@ -67,6 +67,15 @@ public class MpvPlayerModule: Module {
       return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
     }
 
+    /// Whether a SwiftUI menu is open, for the Classic player, whose menus are SwiftUI's too. Not
+    /// `hasOpenOverlay`: the screens around that player may be presented ones, which would always say yes.
+    AsyncFunction("hasOpenMenu") { () -> Bool in
+      UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .flatMap(\.windows)
+        .contains { $0.hasHeldButton }
+    }.runOnQueue(.main)
+
     // Defines a JavaScript function that always returns a Promise and whose native code
     // is by default dispatched on the different thread than the JavaScript runtime runs on.
     AsyncFunction("setValueAsync") { (value: String) in
@@ -111,6 +120,10 @@ public class MpvPlayerModule: Module {
 
       Prop("backgroundPlayback") { (view: MpvPlayerView, enabled: Bool?) in
         view.setBackgroundPlayback(enabled ?? false)
+      }
+      // Apple TV only, does nothing on a phone.
+      Prop("takesMenuPress") { (view: MpvPlayerView, takes: Bool?) in
+        view.setTakesMenuPress(takes ?? false)
       }
       // Android only. On iOS the presented player sets its own skip times, and
       // only the JS player, which is going away, passes these.
@@ -309,7 +322,7 @@ public class MpvPlayerModule: Module {
       }
 
       // Defines events that the view can send to JavaScript
-      Events("onLoad", "onPlaybackStateChange", "onProgress", "onError", "onTracksReady", "onPictureInPictureChange", "onPlaybackEnd")
+      Events("onLoad", "onPlaybackStateChange", "onProgress", "onError", "onTracksReady", "onPictureInPictureChange", "onPlaybackEnd", "onMenuPress")
     }
   }
 }

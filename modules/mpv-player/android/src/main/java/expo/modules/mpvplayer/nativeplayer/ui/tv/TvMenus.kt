@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
@@ -38,6 +39,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.tv.material3.Border
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
@@ -109,7 +111,7 @@ fun TvMenuPanel(
                     TvMenuScreen.SUBTITLE_SIZE -> viewModel.str("subtitleSize", "Subtitle size")
                     TvMenuScreen.SUBTITLE_SYNC -> viewModel.str("subtitleSync", "Subtitle sync")
                     TvMenuScreen.SPEED -> viewModel.str("speed", "Speed")
-                    TvMenuScreen.MORE -> viewModel.str("playback_options", "More")
+                    TvMenuScreen.MORE -> viewModel.str("more", "More")
                 }
 
                 Text(
@@ -173,6 +175,11 @@ private fun ChaptersMenu(viewModel: PlayerViewModel) {
 @Composable
 private fun QualityMenu(viewModel: PlayerViewModel) {
     val items = viewModel.qualityMenu
+    // The list is longer than the panel: it opens on the quality in use, with some of those above it in sight.
+    val current = remember { items.indexOfFirst { it.selected }.coerceAtLeast(0) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (current - PlayerConstants.TV_MENU_ROWS_ABOVE_CURRENT).coerceAtLeast(0)
+    )
     val firstFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -180,6 +187,7 @@ private fun QualityMenu(viewModel: PlayerViewModel) {
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
@@ -192,7 +200,7 @@ private fun QualityMenu(viewModel: PlayerViewModel) {
                     viewModel.selectQuality(item)
                     viewModel.closeTvMenu()
                 },
-                modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
+                modifier = if (index == current) Modifier.focusRequester(firstFocus) else Modifier
             )
         }
     }
@@ -473,6 +481,8 @@ private fun SpeedMenu(viewModel: PlayerViewModel) {
 @Composable
 private fun MoreMenu(viewModel: PlayerViewModel) {
     val firstFocus = remember { FocusRequester() }
+    // For as long as the menu is open: a row that goes takes the focus with it, and the remote goes dead.
+    val onScreenPeople = remember { viewModel.onScreenPeople?.takeIf { it.canName } }
 
     LaunchedEffect(Unit) {
         try { firstFocus.requestFocus() } catch (_: Exception) {}
@@ -490,6 +500,16 @@ private fun MoreMenu(viewModel: PlayerViewModel) {
                 onClick = { viewModel.toggleZoomToFill() },
                 modifier = Modifier.focusRequester(firstFocus)
             )
+        }
+
+        onScreenPeople?.let { people ->
+            item {
+                TvMenuRow(
+                    label = viewModel.str("onScreenPeople"),
+                    selected = people.isEnabled,
+                    onClick = { viewModel.toggleOnScreenPeople() }
+                )
+            }
         }
 
         item {
@@ -524,7 +544,8 @@ private fun TvMenuRow(
                 Icon(
                     imageVector = Icons.Filled.Check,
                     contentDescription = null,
-                    tint = Color.White,
+                    // The row's own: white on the white of a focused row, the check was gone.
+                    tint = LocalContentColor.current,
                     modifier = Modifier.size(20.dp)
                 )
             }

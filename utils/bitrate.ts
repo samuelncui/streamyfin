@@ -1,13 +1,18 @@
+import type { MediaSourceInfo } from "@jellyfin/sdk/lib/generated-client/models";
 import type { TFunction } from "i18next";
 import {
   AUTO_BITRATE_KEY,
   AUTO_BITRATE_VALUE,
+  EFFICIENT_VIDEO_CODECS,
+  EFFICIENT_VIDEO_FACTOR,
+  EFFICIENT_VIDEO_MAX_BITRATE,
   MAX_BITRATE_KEY,
   MAX_BITRATE_VALUE,
+  MAX_DETECTED_BITRATE,
   NATIVE_AUTO_QUALITY_INDEX,
   NATIVE_MAX_QUALITY_INDEX,
 } from "@/constants/Bitrate";
-import { BITRATES, type Bitrate } from "@/constants/Playback";
+import { BITRATES, type Bitrate, RETIRED_BITRATES } from "@/constants/Playback";
 import { isLiveTvItem } from "@/utils/jellyfin/media/isLiveTvItem";
 
 export const formatBitrate = (bitrate?: number | null) => {
@@ -28,11 +33,36 @@ export const AUTO_BITRATE: Bitrate = {
 };
 export const MAX_BITRATE: Bitrate = { key: MAX_BITRATE_KEY, value: undefined };
 
+/** A cap with its name, from its value: a download keeps the value alone. */
+export const bitrateOf = (value: number | undefined): Bitrate =>
+  [...BITRATES, ...RETIRED_BITRATES].find(
+    (bitrate) => bitrate.value === value,
+  ) ?? { key: String(value), value };
+
 /**
  * The qualities the pickers of this device offer, the default first: Auto,
  * measured on the connection, then the caps.
  */
 export const PLAYBACK_BITRATES: Bitrate[] = [AUTO_BITRATE, ...BITRATES];
+
+/**
+ * What a quality stored or sent earlier is on the list offered now, from its
+ * key or its bitrate: itself, or the closest cap below, the lowest at least.
+ * Nothing for what never was a quality.
+ */
+export const toOfferedBitrate = (quality: unknown): Bitrate | undefined => {
+  const offered = PLAYBACK_BITRATES.find(({ key }) => key === quality);
+  if (offered) return offered;
+  const value =
+    typeof quality === "number"
+      ? quality
+      : RETIRED_BITRATES.find(({ key }) => key === quality)?.value;
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  // The plugin's Max, from a version that sends it as a number.
+  if (value >= MAX_DETECTED_BITRATE) return MAX_BITRATE;
+  const caps = BITRATES.filter((bitrate) => bitrate.value !== undefined);
+  return caps.find((cap) => (cap.value ?? 0) <= value) ?? caps.at(-1);
+};
 
 /**
  * A quality as a play request carries it to the player: a bitrate in bit/s,
@@ -122,6 +152,32 @@ export const routeBitrateParam = (
   ).toString();
 
 /**
+ * The qualities a player or an item page offers for a file: Auto, Max, the caps
+ * up to the video's bitrate and the first one over it, as jellyfin-web does. All of
+ * them when the bitrate is not known. The one in use always stays.
+ */
+export const bitratesForFile = (
+  mediaSource: Pick<MediaSourceInfo, "MediaStreams"> | null | undefined,
+  inUse: BitrateRequest,
+): Bitrate[] => {
+  const video = mediaSource?.MediaStreams?.find(({ Type }) => Type === "Video");
+  const bitrate = video?.BitRate;
+  if (!bitrate || bitrate <= 0) return PLAYBACK_BITRATES;
+  const isEfficient =
+    bitrate <= EFFICIENT_VIDEO_MAX_BITRATE &&
+    EFFICIENT_VIDEO_CODECS.includes(video.Codec?.toLowerCase() ?? "");
+  const needed = isEfficient ? bitrate * EFFICIENT_VIDEO_FACTOR : bitrate;
+  const firstOver = BITRATES.findLast(({ value }) => (value ?? 0) > needed);
+  return PLAYBACK_BITRATES.filter(
+    (choice) =>
+      choice.value === undefined ||
+      choice.value <= needed ||
+      choice === firstOver ||
+      choice.value === inUse,
+  );
+};
+
+/**
  * The JS player's quality menu, on the phone and on TV: every quality as the
  * route writes it, the one playing marked, and a route that names none at the
  * default quality.
@@ -131,9 +187,13 @@ export const playerQualityOptions = (
   routeParam: string | null | undefined,
   defaultBitrate: Bitrate | null | undefined,
   item?: { Type?: string | null } | null,
+  mediaSource?: Pick<MediaSourceInfo, "MediaStreams"> | null,
 ) => {
   const playing = routeBitrateParam(routeParam, defaultBitrate, item);
-  return PLAYBACK_BITRATES.map((bitrate) => ({
+  return bitratesForFile(
+    mediaSource,
+    parseBitrateParam(playing) ?? AUTO_BITRATE_VALUE,
+  ).map((bitrate) => ({
     label: bitrateLabel(t, bitrate),
     value: toBitrateParam(bitrate),
     selected: playing === toBitrateParam(bitrate),

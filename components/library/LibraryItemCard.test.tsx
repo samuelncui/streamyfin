@@ -33,6 +33,11 @@ jest.mock("../common/TouchableItemRouter", () => ({
     children,
 }));
 
+let mockPageWidth = 390;
+jest.mock("@/hooks/usePageDimensions", () => ({
+  usePageDimensions: () => ({ width: mockPageWidth, height: 800 }),
+}));
+
 const LIBRARY: BaseItemDto = {
   Id: "library-1",
   Name: "Movies",
@@ -40,7 +45,10 @@ const LIBRARY: BaseItemDto = {
   ImageTags: { Primary: "tag" },
 };
 
-const renderCard = async (library: BaseItemDto = LIBRARY) => {
+const renderCard = async (
+  library: BaseItemDto = LIBRARY,
+  gridWidth?: number,
+) => {
   /** What the app's own query cache would have handed to Sentry. */
   const errors: Error[] = [];
   // No garbage collection timer nor retry: either keeps Jest from exiting.
@@ -54,7 +62,7 @@ const renderCard = async (library: BaseItemDto = LIBRARY) => {
   await render(
     <QueryClientProvider client={client}>
       <JotaiProvider store={store}>
-        <LibraryItemCard library={library} />
+        <LibraryItemCard library={library} gridWidth={gridWidth} />
       </JotaiProvider>
     </QueryClientProvider>,
   );
@@ -173,6 +181,28 @@ describe("LibraryItemCard", () => {
     });
   });
 
+  // 80 pt high at any width, the artwork of an iPad was a strip (#1997).
+  test.each([
+    ["an iPhone SE", 320, 80],
+    ["a large iPhone", 440, 80],
+    ["an iPad upright", 820, 149],
+    ["an iPad on its side", 1180, 215],
+  ])("gives a cover card its height on %s", async (_, width, height) => {
+    const options = useSettings().settings.libraryOptions;
+    const before = { ...options };
+    Object.assign(options, { display: "list", imageStyle: "cover" });
+    mockPageWidth = width;
+    try {
+      const { store } = await renderCard();
+      await act(async () => store.set(apiAtom, makeApi()));
+
+      expect(screen.getByTestId("library-cover")).toHaveStyle({ height });
+    } finally {
+      Object.assign(options, before);
+      mockPageWidth = 390;
+    }
+  });
+
   // With its titles off, a cover card is identified by its artwork alone; a
   // library without an image drew an empty card.
   test("names a library that has no image in the cover layout with titles off", async () => {
@@ -191,5 +221,61 @@ describe("LibraryItemCard", () => {
     } finally {
       Object.assign(options, before);
     }
+  });
+
+  // Both switches work in the grid, whichever the image style.
+  describe.each(["cover", "poster"])("in the grid, image style %s", (style) => {
+    const options = useSettings().settings.libraryOptions;
+    const before = { ...options };
+    afterEach(() => Object.assign(options, before));
+
+    test.each([
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ])("titles %s, stats %s", async (showTitles, showStats) => {
+      Object.assign(options, {
+        display: "grid",
+        imageStyle: style,
+        showTitles,
+        showStats,
+      });
+      const api = makeApi();
+      api.mock
+        .onGet(/\/Items\?/)
+        .reply(200, { Items: [], TotalRecordCount: 12 });
+      const { store } = await renderCard(LIBRARY, 180);
+      await act(async () => store.set(apiAtom, api));
+
+      await waitFor(() => expect(api.mock.history.get).toHaveLength(1));
+      // The query hands its answer over on a timer.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(
+        screen.queryAllByText("12 library.item_types.movies"),
+      ).toHaveLength(showStats ? 1 : 0);
+      expect(screen.queryAllByText("Movies")).toHaveLength(showTitles ? 1 : 0);
+      // A picture alone still says its library to a screen reader.
+      expect(screen.queryAllByLabelText("Movies")).toHaveLength(
+        showTitles ? 0 : 1,
+      );
+    });
+
+    test.each([true, false])(
+      "names a library that has no image once, titles %s",
+      async (showTitles) => {
+        Object.assign(options, {
+          display: "grid",
+          imageStyle: style,
+          showTitles,
+        });
+        await renderCard({ ...LIBRARY, ImageTags: {} }, 180);
+
+        expect(screen.getAllByText("Movies")).toHaveLength(1);
+      },
+    );
   });
 });

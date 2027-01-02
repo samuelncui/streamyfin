@@ -963,7 +963,7 @@ test("continue here plays at the effective default quality", async () => {
   getDefaultStore().set(
     effectiveSettingsAtom as never,
     {
-      defaultBitrate: { key: "4 Mb/s", value: 4_000_000 },
+      defaultBitrate: { key: "4 Mbps", value: 4_000_000 },
     } as never,
   );
   mockCast.mediaStatus = receiverPlaying({

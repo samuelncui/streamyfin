@@ -82,7 +82,7 @@ export type NativePlayerChapter = {
   startSec: number;
 };
 
-/** A cast member the player can recognize by the portrait. iOS and Apple TV. */
+/** A cast member the player can recognize by the portrait. */
 export type NativePlayerPerson = {
   id: string;
   name: string;
@@ -291,7 +291,37 @@ export type NativePlayerStrings = Partial<
     | "castConnecting"
     | "reconnecting"
     | RemotePadStringKey
-    | "playbackPosition",
+    | "playbackPosition"
+    | "playbackFailed"
+    | "more"
+    | "skipBack"
+    | "skipForward"
+    | "previousChapter"
+    | "nextChapter"
+    | "mute"
+    | "unmute"
+    | "volume"
+    | "hashMatch"
+    | "brightness"
+    | "scrubPreview"
+    | "downloadSubtitle"
+    | "hearingImpaired"
+    | "aiTranslated"
+    | "techPlayMethod"
+    | "techTranscodeReasons"
+    | "techVideoCodec"
+    | "techAudioCodec"
+    | "techResolution"
+    | "techRenderFps"
+    | "techVideoBitrate"
+    | "techAudioBitrate"
+    | "techDecoder"
+    | "techDecoderType"
+    | "techBuffer"
+    | "techDroppedFrames"
+    | "techPrimaries"
+    | "techGamma"
+    | "techVoDriver",
     string
   >
 >;
